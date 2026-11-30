@@ -38,6 +38,24 @@ const RC_SCHEMA = [
   // The cheque signing date the shop plans to pay on (asked at upload, 30 Nov
   // 2026) — an open bill's Total Days / Overdue count to it, as on their sheet.
   `ALTER TABLE retail_creditor_bills ADD COLUMN IF NOT EXISTS sign_date DATE DEFAULT NULL`,
+  // Each "Email for approval" send of a shop's open list, and its decision.
+  `CREATE TABLE IF NOT EXISTS retail_creditor_reports (
+     id INT AUTO_INCREMENT PRIMARY KEY,
+     branch VARCHAR(64) NOT NULL,
+     sent_by VARCHAR(255) NOT NULL DEFAULT '',
+     sent_by_email VARCHAR(255) NOT NULL DEFAULT '',
+     sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     recipients TEXT,
+     bill_count INT NOT NULL DEFAULT 0,
+     total DECIMAL(14,2) NOT NULL DEFAULT 0,
+     overdue_total DECIMAL(14,2) NOT NULL DEFAULT 0,
+     sign_date DATE DEFAULT NULL,
+     status VARCHAR(16) NOT NULL DEFAULT 'Pending',
+     acted_by VARCHAR(255) NOT NULL DEFAULT '',
+     acted_at DATETIME DEFAULT NULL,
+     remarks VARCHAR(1000) NOT NULL DEFAULT '',
+     KEY idx_rcr_branch (branch, id)
+   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 const DUE_DAYS = 60;   // "60 days se compare … more than 60 is overdue"
@@ -307,6 +325,239 @@ function mountRetailCreditors(app, ctx) {
     await q('DELETE FROM retail_creditor_bills WHERE id = $1', [Number(req.params.id)]);
     return { ok: true };
   }));
+
+  /* ── Creditor report mail for approval (Saloni ma'am, 30 Nov 2026) ──
+     "Excel upload kiya party-wise, Bopal aur Satellite … ek button ki report
+     email ho jaye, email id daal do, report automatically usi email id pe
+     chali jaaye … email pe button de do ki email se approve kar de, nahi to
+     dashboard pe bhi chalega." One mail per recipient (each with their own
+     signed Approve / Reject links, like /qa-action), the open bills
+     party-wise with days and overdue, and the bill list attached as Excel.
+     The decision is recorded on retail_creditor_reports and shown on the
+     page; an Admin can also decide it there. */
+  const { getMailer, tokenFor, readToken, actionPage, appOrigin } = ctx;
+  const REPORT_TO_KEY = 'retail_creditor_report_to';
+  const DEFAULT_REPORT_TO = ['salonianchan@laltd.in'];
+  const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+  const TOKEN_NS = 'rcr:';
+  const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const inr = (n) => (n < 0 ? '-' : '') + '₹' + Math.abs(Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const dmy = (iso) => (iso ? iso.split('-').reverse().join('-') : '');
+
+  async function reportTo() {
+    const r = await q(`SELECT "value" FROM app_config WHERE "key" = $1`, [REPORT_TO_KEY]);
+    if (!r.length) return [...DEFAULT_REPORT_TO];
+    try { const v = JSON.parse(r[0].value); return Array.isArray(v) ? v.filter((e) => EMAIL.test(e)) : []; } catch { return []; }
+  }
+  const reportOut = (r) => ({
+    id: r.id, branch: r.branch, sent_by: r.sent_by, sent_at: r.sent_at, recipients: r.recipients, bill_count: r.bill_count,
+    total: Number(r.total), overdue_total: Number(r.overdue_total), sign_date: dOut(r.sign_date), status: r.status,
+    acted_by: r.acted_by || '', acted_at: r.acted_at, remarks: r.remarks || '',
+  });
+
+  // Open bills of a shop, worked out the same way as /bills, grouped by party.
+  async function openReport(branch) {
+    const today = istToday();
+    const rows = await q("SELECT * FROM retail_creditor_bills WHERE branch = $1 AND status = 'Open' ORDER BY party, bill_date, id", [branch]);
+    const bills = rows.map((r) => {
+      const bd = dOut(r.bill_date), sd = dOut(r.sign_date);
+      const total = days(bd, sd || today);
+      return { party: r.party, bill_date: bd, bill_no: r.bill_no, amount: Number(r.amount), total_days: total, overdue_days: total > DUE_DAYS ? total - DUE_DAYS : 0, sign_date: sd };
+    });
+    const parties = new Map();
+    for (const b of bills) {
+      const p = parties.get(b.party) || { party: b.party, bills: 0, amount: 0, overdue: 0, maxDays: 0 };
+      p.bills += 1; p.amount = round2(p.amount + b.amount); p.maxDays = Math.max(p.maxDays, b.total_days);
+      if (b.overdue_days > 0) p.overdue = round2(p.overdue + b.amount);
+      parties.set(b.party, p);
+    }
+    const signDate = bills.find((b) => b.sign_date)?.sign_date || today;
+    return { bills, parties: [...parties.values()].sort((a, b) => a.party.localeCompare(b.party)), signDate,
+      total: round2(bills.reduce((a, b) => a + b.amount, 0)), overdue: round2(bills.filter((b) => b.overdue_days > 0).reduce((a, b) => a + b.amount, 0)) };
+  }
+
+  function reportHtml(rep, r, buttons) {
+    const th = (t, right) => `<th style="padding:7px 8px;background:#f1f5f9;text-align:${right ? 'right' : 'left'};font-size:12px;color:#334155;border-bottom:1px solid #e2e8f0">${t}</th>`;
+    const td = (t, right, extra = '') => `<td style="padding:6px 8px;border-bottom:1px solid #eef2f7;font-size:12.5px;text-align:${right ? 'right' : 'left'};${extra}">${t}</td>`;
+    const partyRows = rep.parties.map((p) => `<tr>${td(`<b>${h(p.party)}</b>`)}${td(p.bills, true)}${td(inr(p.amount), true)}${td(p.maxDays, true)}${td(p.overdue ? inr(p.overdue) : '-', true, p.overdue ? 'color:#dc2626;font-weight:bold' : '')}</tr>`).join('');
+    return `<div style="font-family:Arial,sans-serif;color:#0f172a;max-width:760px">
+      <h2 style="margin:0 0 4px;font-size:18px">Creditor List — ${h(r.branch)}</h2>
+      <p style="margin:0 0 14px;color:#475569;font-size:13px">Open bills as on the cheque signing date <b>${dmy(rep.signDate)}</b> · sent by ${h(r.sent_by)} for approval.</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 14px"><tr>
+        <td style="padding:10px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px"><div style="font-size:11px;color:#64748b;font-weight:bold">OUTSTANDING</div><div style="font-size:18px;font-weight:bold">${inr(rep.total)}</div><div style="font-size:11px;color:#64748b">${rep.bills.length} bills · ${rep.parties.length} parties</div></td>
+        <td style="width:10px"></td>
+        <td style="padding:10px 16px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px"><div style="font-size:11px;color:#dc2626;font-weight:bold">OVERDUE (&gt; ${DUE_DAYS} DAYS)</div><div style="font-size:18px;font-weight:bold;color:#dc2626">${inr(rep.overdue)}</div></td>
+      </tr></table>
+      ${buttons || ''}
+      <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin-top:8px">
+        <tr>${th('Party')}${th('Bills', 1)}${th('Amount', 1)}${th('Oldest (days)', 1)}${th('Overdue', 1)}</tr>
+        ${partyRows}
+        <tr>${td('<b>Grand Total</b>')}${td(rep.bills.length, true)}${td(`<b>${inr(rep.total)}</b>`, true)}${td('')}${td(`<b>${inr(rep.overdue)}</b>`, true, 'color:#dc2626')}</tr>
+      </table>
+      <p style="color:#64748b;font-size:12px;margin-top:12px">Bill-wise list (bill date, bill no., days, overdue) is attached as Excel.
+        <a href="${h(appOrigin)}/#retail-creditors">Open the Creditor List in the ERP</a></p>
+      <p style="color:#94a3b8;font-size:11px;margin-top:18px">Automated mail from the Lallubhai Amichand ERP — Retail Creditor List.</p>
+    </div>`;
+  }
+  function mailButtons(list) {
+    const btn = ([label, colour, href]) => `<td style="padding:0 8px 8px 0"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="background:${colour};border-radius:6px">
+      <a href="${h(href)}" style="display:inline-block;padding:10px 18px;font-family:Arial,sans-serif;font-size:13.5px;font-weight:bold;color:#ffffff;text-decoration:none">${h(label)}</a></td></tr></table></td>`;
+    return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 10px"><tr>${list.map(btn).join('')}</tr></table>`;
+  }
+  function billsXlsx(rep, branch) {
+    const XLSX = require('xlsx');
+    const aoa = [['Party Name', 'Bill Date', 'Bill No', 'Amount', 'Total Days', 'Overdue Days']];
+    let last = null;
+    for (const b of rep.bills) {
+      if (last && last !== b.party) aoa.push([]);
+      aoa.push([b.party, dmy(b.bill_date), b.bill_no, b.amount, b.total_days, b.overdue_days || '']);
+      last = b.party;
+    }
+    aoa.push([], ['Grand Total', '', '', rep.total, '', ''], ['Overdue Total', '', '', rep.overdue, '', '']);
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 38 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 11 }, { wch: 13 }];
+    XLSX.utils.book_append_sheet(wb, ws, branch.slice(0, 28) || 'Creditors');
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  }
+
+  app.get('/api/retail-creditors/report-settings', requireAuth, route(null, async (req) => {
+    const branch = req.query.branch ? await branchIn(req.query.branch) : null;
+    const reports = (await q(`SELECT * FROM retail_creditor_reports ${branch ? 'WHERE branch = $1' : ''} ORDER BY id DESC LIMIT 20`, branch ? [branch] : [])).map(reportOut);
+    return { to: await reportTo(), reports };
+  }));
+  app.post('/api/retail-creditors/report-settings', requireAuth, route('admin', async (req) => {
+    const raw = Array.isArray(req.body?.to) ? req.body.to : String(req.body?.to || '').split(/[\s,;]+/);
+    const to = [...new Set(raw.map((e) => str(e).toLowerCase()).filter(Boolean))];
+    const badOne = to.find((e) => !EMAIL.test(e));
+    if (badOne) bad(`"${badOne}" is not an email address`);
+    const json = JSON.stringify(to);
+    await q(`INSERT INTO app_config ("key","value") VALUES ($1,$2) ON CONFLICT ("key") DO UPDATE SET "value"=$3`, [REPORT_TO_KEY, json, json]);
+    return { ok: true, to };
+  }));
+
+  app.post('/api/retail-creditors/report', requireAuth, route(null, async (req) => {
+    const branch = await branchIn(req.body?.branch);
+    const to = await reportTo();
+    if (!to.length) bad('No email address is set for the report — an Admin sets it under "Report emails"');
+    const rep = await openReport(branch);
+    if (!rep.bills.length) bad(`${branch} has no open bills to report`);
+    const mailer = getMailer();
+    if (!mailer) bad('Email is not configured on this server');
+    const ins = await q(`INSERT INTO retail_creditor_reports (branch, sent_by, sent_by_email, recipients, bill_count, total, overdue_total, sign_date)
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [branch, req.rc.by, str(req.rc.user.email), to.join(', '), rep.bills.length, rep.total, rep.overdue, rep.signDate]);
+    const id = ins.insertId ?? (await q('SELECT MAX(id) AS id FROM retail_creditor_reports WHERE branch = $1', [branch]))[0].id;
+    const r = { id, branch, sent_by: req.rc.by };
+    const xlsx = billsXlsx(rep, branch);
+    const fileName = `Creditor List ${branch} ${dmy(rep.signDate)}.xlsx`;
+    const failed = [];
+    for (const email of to) {
+      const url = (d) => `${appOrigin}/rc-action?t=${encodeURIComponent(tokenFor(TOKEN_NS + id, d, email))}`;
+      try {
+        await mailer.sendMail({
+          from: `"Retail Creditor List" <${process.env.SMTP_USER}>`, to: email,
+          subject: `Creditor List for approval — ${branch} — ${inr(rep.total)} (overdue ${inr(rep.overdue)})`,
+          html: reportHtml(rep, r, mailButtons([['Approve', '#16a34a', url('approve')], ['Reject', '#dc2626', url('reject')]])),
+          attachments: [{ filename: fileName, content: xlsx }],
+        });
+      } catch (e) { console.error('[retail-creditors] report mail to', email, 'failed:', e.message); failed.push(email); }
+    }
+    if (failed.length === to.length) {
+      await q('DELETE FROM retail_creditor_reports WHERE id = $1', [id]);
+      bad('The mail could not be sent: ' + failed.join(', '));
+    }
+    console.log('[retail-creditors] report', id, branch, 'mailed to', to.join(', '), failed.length ? '| failed: ' + failed.join(', ') : '');
+    return { ok: true, id, to, failed };
+  }));
+
+  async function decide(id, decision, remarks, by) {
+    const row = (await q('SELECT * FROM retail_creditor_reports WHERE id = $1', [id]))[0];
+    if (!row) bad('That report no longer exists');
+    if (row.status !== 'Pending') return reportOut(row);
+    if (decision === 'reject' && !remarks) bad('Write why it is rejected');
+    const status = decision === 'approve' ? 'Approved' : 'Rejected';
+    await q("UPDATE retail_creditor_reports SET status=$1, acted_by=$2, acted_at=NOW(), remarks=$3 WHERE id=$4 AND status='Pending'", [status, by, remarks, id]);
+    const after = reportOut((await q('SELECT * FROM retail_creditor_reports WHERE id = $1', [id]))[0]);
+    // Tell whoever sent it.
+    const mailer = getMailer();
+    if (mailer && row.sent_by_email && EMAIL.test(row.sent_by_email)) {
+      mailer.sendMail({
+        from: `"Retail Creditor List" <${process.env.SMTP_USER}>`, to: row.sent_by_email,
+        subject: `Creditor List ${status} — ${after.branch} — ${inr(after.total)}`,
+        html: `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a">
+          <p>The Creditor List for <b>${h(after.branch)}</b> (${after.bill_count} bills, ${inr(after.total)}, overdue ${inr(after.overdue_total)}) sent on ${h(new Date(after.sent_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }))}
+          was <b style="color:${status === 'Approved' ? '#16a34a' : '#dc2626'}">${status}</b> by ${h(by)}.</p>
+          ${remarks ? `<p>Remarks: ${h(remarks)}</p>` : ''}
+          <p><a href="${h(appOrigin)}/#retail-creditors">Open the Creditor List</a></p></div>`,
+      }).catch((e) => console.error('[retail-creditors] decision mail failed:', e.message));
+    }
+    return after;
+  }
+
+  // An Admin decides from the page.
+  app.post('/api/retail-creditors/reports/:id/decide', requireAuth, route('admin', async (req) => {
+    const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : bad('Approve or reject?');
+    return decide(Number(req.params.id), decision, str(req.body?.remarks, 1000), req.rc.by);
+  }));
+
+  /* From the mail: the signed token (report + decision + recipient) is the
+     authorisation, like /qa-action. GET shows a confirm page (mail scanners
+     follow links); the POST decides. */
+  function forToken(token) {
+    const claim = readToken(token);
+    if (!claim || !String(claim.id).startsWith(TOKEN_NS) || !/^(approve|reject)$/.test(claim.decision)) return null;
+    return { claim, id: Number(String(claim.id).slice(TOKEN_NS.length)) };
+  }
+  const failPage = (lead) => actionPage({ title: 'Link not usable', tone: 'bad', lead: h(lead) });
+  const rowsOf = (r) => [['Shop', r.branch], ['Bills', String(r.bill_count)], ['Outstanding', inr(r.total)], ['Overdue', inr(r.overdue_total)], ['Sent by', r.sent_by]];
+  function formPage(r, t, claim, error = '') {
+    const reject = claim.decision === 'reject';
+    const other = `<a href="/rc-action?t=${encodeURIComponent(tokenFor(TOKEN_NS + r.id, reject ? 'approve' : 'reject', claim.email))}">${reject ? 'Approve instead' : 'Reject instead'}</a>`;
+    return actionPage({
+      title: reject ? 'Reject this Creditor List?' : 'Approve this Creditor List?', tone: reject ? 'bad' : 'good',
+      lead: `${reject ? 'Rejecting' : 'Approving'} the open bills of <b>${h(r.branch)}</b> — ${h(r.sent_by)} will be emailed.`,
+      rows: rowsOf(r),
+      form: `<form method="POST" action="/rc-action"><input type="hidden" name="t" value="${h(t)}">
+        ${error ? `<p style="color:#dc2626;font-weight:600;">${h(error)}</p>` : ''}
+        <textarea name="remarks" rows="3" placeholder="${reject ? 'Reason (required)' : 'Remarks (optional)'}" style="width:100%;box-sizing:border-box;padding:10px;border:1.5px solid #e2e8f0;border-radius:8px;font:inherit;font-size:14px;margin:0 0 14px;"></textarea>
+        <button type="submit">${reject ? 'Yes, reject' : 'Yes, approve'}</button></form>`,
+      note: `${other} · <a href="${h(appOrigin)}/#retail-creditors">Open in the ERP</a>`,
+    });
+  }
+  const donePage = (r) => actionPage({ title: 'Already ' + r.status.toLowerCase(), tone: 'plain',
+    lead: `This Creditor List is already <b>${h(r.status)}</b>${r.acted_by ? ' by ' + h(r.acted_by) : ''}. Nothing more to do.`, rows: rowsOf(r) });
+
+  app.get('/rc-action', async (req, res) => {
+    try {
+      if (!useDb) return res.status(503).send(failPage('The Creditor List needs the database.'));
+      await ensureSchema();
+      const t = forToken(req.query.t);
+      if (!t) return res.status(400).send(failPage('This link is not valid. Open the Creditor List in the ERP instead.'));
+      const row = (await q('SELECT * FROM retail_creditor_reports WHERE id = $1', [t.id]))[0];
+      if (!row) return res.status(404).send(failPage('That report no longer exists.'));
+      const r = reportOut(row);
+      if (r.status !== 'Pending') return res.send(donePage(r));
+      res.send(formPage(r, String(req.query.t), t.claim));
+    } catch (e) { res.status(500).send(actionPage({ title: 'Something went wrong', tone: 'bad', lead: h(e.message) })); }
+  });
+  app.post('/rc-action', async (req, res) => {
+    const token = String(req.body?.t || '');
+    try {
+      if (!useDb) return res.status(503).send(failPage('The Creditor List needs the database.'));
+      await ensureSchema();
+      const t = forToken(token);
+      if (!t) return res.status(400).send(failPage('This link is not valid. Open the Creditor List in the ERP instead.'));
+      const row = (await q('SELECT * FROM retail_creditor_reports WHERE id = $1', [t.id]))[0];
+      if (!row) return res.status(404).send(failPage('That report no longer exists.'));
+      if (row.status !== 'Pending') return res.send(donePage(reportOut(row)));
+      let after;
+      try { after = await decide(t.id, t.claim.decision, str(req.body?.remarks, 1000), t.claim.email); }
+      catch (e) { if (e instanceof UserError) return res.status(400).send(formPage(reportOut(row), token, t.claim, e.message)); throw e; }
+      res.send(actionPage({ title: after.status, tone: after.status === 'Approved' ? 'good' : 'bad',
+        lead: `The Creditor List of <b>${h(after.branch)}</b> is <b>${h(after.status)}</b>. ${h(after.sent_by)} has been emailed.`, rows: rowsOf(after), note: 'You can close this tab.' }));
+    } catch (e) { res.status(500).send(actionPage({ title: 'Could not record the decision', tone: 'bad', lead: h(e.message) })); }
+  });
 
   return {};
 }

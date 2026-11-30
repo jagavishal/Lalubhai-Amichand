@@ -23,6 +23,7 @@ window.Pages['retail-creditors'] = (() => {
   let _ticked = new Set();
   let _view = 'list';    // list | report (Settlement Report tab)
   let _rmonth = '';      // Settlement Report: cheque month, '' = all
+  let R = null;          // /report-settings for _branch: { to, reports } — the approval mails
 
   const KEY = 'rc-branch';
   const remember = (b) => { try { localStorage.setItem(KEY, b); } catch { /* private window */ } };
@@ -38,6 +39,7 @@ window.Pages['retail-creditors'] = (() => {
   }
   async function loadBills() {
     B = _branch ? await H.api(`/api/retail-creditors/bills?branch=${encodeURIComponent(_branch)}`) : { bills: [] };
+    R = _branch ? await H.api(`/api/retail-creditors/report-settings?branch=${encodeURIComponent(_branch)}`).catch(() => null) : null;
     _ticked = new Set([..._ticked].filter((id) => B.bills.some((b) => b.id === id && b.status === 'Open')));
   }
 
@@ -84,7 +86,7 @@ window.Pages['retail-creditors'] = (() => {
         .rc-bar { position:sticky; bottom:10px; background:#0f172a; color:#fff; border-radius:12px; padding:10px 14px; display:flex; gap:12px; align-items:center; margin-top:10px; }
       </style>
       ${H.header('Creditor List', 'Shop bills by party — days, overdue past ' + M.dueDays + ' days, and cheque settlement',
-        '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button id="rc-add" class="btn-secondary btn-sm">+ Add Bill</button><button id="rc-up" class="btn-primary btn-sm">+ Upload Bills (Excel)</button></div>')}
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' + (M.admin ? '<button id="rc-mailto" class="btn-secondary btn-sm">Report emails</button>' : '') + '<button id="rc-mail" class="btn-secondary btn-sm" style="border-color:#86efac;color:#15803d;">✉ Email for Approval</button><button id="rc-add" class="btn-secondary btn-sm">+ Add Bill</button><button id="rc-up" class="btn-primary btn-sm">+ Upload Bills (Excel)</button></div>')}
       <div class="rc-shops">${M.branches.map((b) => `<button class="rc-shop${_view === 'list' && b === _branch ? ' on' : ''}" data-shop="${esc(b)}">${esc(b)}</button>`).join('')}
         <button class="rc-shop${_view === 'report' ? ' on' : ''}" id="rc-tab-report" style="${_view === 'report' ? '' : 'border-color:#bbf7d0;color:#15803d;'}">Settlement Report</button></div>
       ${_view === 'report' ? reportHTML() : `
@@ -93,6 +95,7 @@ window.Pages['retail-creditors'] = (() => {
         <div class="rc-card" style="border-color:#fecaca;"><div class="l" style="color:#dc2626;">Overdue (&gt; ${M.dueDays} days)</div><div class="v" style="color:#dc2626;">${amt(sum(overdue))}</div><div style="font-size:11.5px;color:#64748b;">${overdue.length} bills</div></div>
         <div class="rc-card"><div class="l" style="color:#15803d;">Settled</div><div class="v" style="color:#15803d;">${amt(sum(B.bills.filter((b) => b.status === 'Settled')))}</div><div style="font-size:11.5px;color:#64748b;">${B.bills.filter((b) => b.status === 'Settled').length} bills</div></div>
       </div>
+      ${approvalStrip()}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
         <select id="rc-status" style="${H.CONTROL}max-width:170px;">${[['open', 'Open'], ['overdue', 'Overdue'], ['settled', 'Settled'], ['all', 'All']].map(([k, l]) => `<option value="${k}"${k === _status ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select id="rc-month" style="${H.CONTROL}max-width:170px;"><option value="">All months</option>${months.map((m) => `<option value="${m}"${m === _month ? ' selected' : ''}>${monName(m)}</option>`).join('')}</select>
@@ -125,6 +128,72 @@ window.Pages['retail-creditors'] = (() => {
         <button class="btn-secondary btn-sm" id="rc-clear">Clear</button></div>` : ''}`}
     </div>`;
     bind();
+  }
+
+  /* ── Approval mail (Saloni ma'am, 30 Nov 2026): the shop's open bills,
+     party-wise with days and overdue, mailed to the set addresses with
+     Approve / Reject buttons; the latest send and its decision show here. */
+  function approvalStrip() {
+    const last = R && R.reports && R.reports[0];
+    if (!last) return '';
+    const tone = last.status === 'Approved' ? ['#f0fdf4', '#bbf7d0', '#15803d'] : last.status === 'Rejected' ? ['#fef2f2', '#fecaca', '#dc2626'] : ['#fffbeb', '#fde68a', '#92400e'];
+    const when = (v) => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+    return `<div style="background:${tone[0]};border:1px solid ${tone[1]};border-radius:12px;padding:10px 14px;margin-bottom:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:#334155;">
+      <b style="color:${tone[2]};">Approval: ${esc(last.status)}</b>
+      <span>Sent ${esc(when(last.sent_at))} by ${esc(last.sent_by)} to ${esc(last.recipients)} · ${last.bill_count} bills · ${amt(last.total)} (overdue ${amt(last.overdue_total)})</span>
+      ${last.status !== 'Pending' ? `<span>— ${esc(last.acted_by)}${last.acted_at ? ', ' + esc(when(last.acted_at)) : ''}${last.remarks ? ': “' + esc(last.remarks) + '”' : ''}</span>` : ''}
+      ${last.status === 'Pending' && M.admin ? `<span style="margin-left:auto;display:flex;gap:6px;"><button class="btn-primary btn-sm" data-rcdecide="approve" data-id="${last.id}" style="background:#16a34a;">Approve</button><button class="btn-secondary btn-sm" data-rcdecide="reject" data-id="${last.id}">Reject</button></span>` : ''}
+    </div>`;
+  }
+
+  function mailForm() {
+    const open = B.bills.filter((b) => b.status === 'Open');
+    if (!open.length) return H.toast(`${_branch} has no open bills to send`, 'warning');
+    const to = (R && R.to) || [];
+    H.openModal({
+      id: 'rc-mailf', width: 480, title: 'Email for Approval — ' + _branch,
+      subtitle: `${open.length} open bills · ${amt(open.reduce((a, b) => a + b.amount, 0))}`,
+      bodyHTML: `<div style="font-size:13px;color:#334155;line-height:1.6;">The open bills go party-wise (with days and overdue) to
+          <b>${to.length ? to.map(esc).join(', ') : '— nobody set yet —'}</b>, with Approve / Reject buttons in the mail and the bill list attached as Excel.</div>
+        ${to.length ? '' : `<div style="margin-top:8px;color:#b91c1c;font-size:12.5px;">${M.admin ? 'Set the addresses with "Report emails" first.' : 'Ask an Admin to set the report email addresses.'}</div>`}`,
+      confirmText: 'Send',
+      onConfirm: async () => {
+        if (!to.length) throw new Error('No report email address is set');
+        const r = await H.post('/api/retail-creditors/report', { branch: _branch });
+        H.closeModal('rc-mailf');
+        H.toast('Sent to ' + r.to.filter((e) => !r.failed.includes(e)).join(', ') + (r.failed.length ? ' · failed: ' + r.failed.join(', ') : ''), r.failed.length ? 'warning' : 'success');
+        await loadBills(); render();
+      },
+    });
+  }
+
+  function mailToForm() {
+    H.openModal({
+      id: 'rc-mailto-f', width: 480, title: 'Report emails', subtitle: 'Who gets the Creditor List for approval (all shops)',
+      bodyHTML: `<label style="${H.LABEL}">Email addresses — one per line</label>
+        <textarea id="rcm-to" rows="4" style="${H.CONTROL}height:auto;">${esc(((R && R.to) || []).join('\n'))}</textarea>`,
+      onConfirm: async () => {
+        const r = await H.post('/api/retail-creditors/report-settings', { to: H.val('rcm-to') });
+        H.closeModal('rc-mailto-f');
+        H.toast('Saved: ' + (r.to.join(', ') || 'nobody'), 'success');
+        await loadBills(); render();
+      },
+    });
+  }
+
+  function decideForm(id, decision) {
+    const reject = decision === 'reject';
+    H.openModal({
+      id: 'rc-dec', width: 440, title: reject ? 'Reject this Creditor List?' : 'Approve this Creditor List?', confirmText: reject ? 'Reject' : 'Approve',
+      bodyHTML: `<label style="${H.LABEL}">${reject ? 'Reason (required)' : 'Remarks (optional)'}</label><input id="rcd-rem" style="${H.CONTROL}" />`,
+      onConfirm: async () => {
+        const remarks = H.val('rcd-rem');
+        if (reject && !remarks) throw new Error('Write why it is rejected');
+        await H.post(`/api/retail-creditors/reports/${id}/decide`, { decision, remarks });
+        H.closeModal('rc-dec');
+        await loadBills(); render();
+      },
+    });
   }
 
   function uploadForm() {
@@ -185,6 +254,7 @@ window.Pages['retail-creditors'] = (() => {
         H.toast(`${r.added} bill${r.added === 1 ? '' : 's'} added${r.duplicates ? ` · ${r.duplicates} already there, skipped` : ''}${r.settled ? ` · ${r.settled} settled by the cheque no. in the sheet` : ''}`);
         _branch = shop; remember(shop);
         await loadBills(); render();
+        if (r.added && R && (R.to || []).length && await Utils.showConfirm('Email the updated Creditor List of ' + shop + ' for approval now?', { title: 'Send for approval', confirmText: 'Send now', cancelText: 'Later' })) mailForm();
       },
     });
   }
@@ -342,6 +412,9 @@ window.Pages['retail-creditors'] = (() => {
       try { await loadBills(); render(); } catch (e) { H.fail(e); }
     }));
     $('rc-up')?.addEventListener('click', uploadForm);
+    $('rc-mail')?.addEventListener('click', mailForm);
+    $('rc-mailto')?.addEventListener('click', mailToForm);
+    document.querySelectorAll('[data-rcdecide]').forEach((b) => b.addEventListener('click', () => decideForm(b.getAttribute('data-id'), b.getAttribute('data-rcdecide'))));
     $('rc-add')?.addEventListener('click', addForm);
     $('rc-tab-report')?.addEventListener('click', () => { _view = 'report'; _ticked.clear(); render(); });
     $('rcsr-month')?.addEventListener('change', (e) => { _rmonth = e.target.value; render(); });

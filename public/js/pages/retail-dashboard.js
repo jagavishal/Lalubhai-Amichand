@@ -25,6 +25,8 @@ window.Pages['retail-dashboard'] = (() => {
   let _expenses = null;  // { rows, total }
   let _filters = { month: '', branch: '', category: '' };
   let _search = '';
+  let _settle = null;   // { rows, canSettle } — month × branch totals + their cheque
+  let _deleted = null;  // deleted-expense log (Admin / Archana only)
 
   async function loadConfig()   { _config = await H.api('/api/retail-dashboard/config'); }
   async function loadSummary()  { _summary = await H.api('/api/retail-dashboard/summary?months=12'); }
@@ -128,7 +130,7 @@ window.Pages['retail-dashboard'] = (() => {
         <button id="rd-csv" class="btn-secondary" style="font-size:12px;">Export CSV</button>
       </div>
       ${rows.length ? H.table(
-        ['Date', 'Branch', { label: 'Item', m: 'title' }, 'Category', { label: 'Amount', align: 'right' }, 'Payment', 'Entered By', 'Invoice', 'Note'],
+        ['Date', 'Branch', { label: 'Item', m: 'title' }, 'Category', { label: 'Amount', align: 'right' }, 'Payment', 'Entered By', 'Invoice', 'Note'].concat(_config.canDelete ? [''] : []),
         rows.map((r) => [
           H.esc(H.fmtDate(r.entry_date)),
           H.esc(r.branch_name || '—'),
@@ -139,7 +141,7 @@ window.Pages['retail-dashboard'] = (() => {
           H.esc(r.created_by),
           r.has_invoice ? `<a href="/api/retail-dashboard/expenses/${encodeURIComponent(r.id)}/invoice" target="_blank" style="color:var(--color-primary);font-weight:600;">View</a>` : '—',
           `<span style="display:inline-block;max-width:220px;white-space:normal;">${H.esc(r.note || '—')}</span>`,
-        ]),
+        ].concat(_config.canDelete ? [`<button type="button" class="rd-del" data-id="${H.esc(r.id)}" style="background:none;border:1px solid #fecaca;color:#b91c1c;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:600;cursor:pointer;">Delete</button>`] : [])),
         { maxHeight: '560px', cards: true,
           page: { key: 'rd-expenses', sig: [_search, _filters.month, _filters.branch, _filters.category], onPage: render } },
       ) : H.empty('No expenses here', all.length ? 'Nothing matches these filters.' : 'Press "+ New Expense" to log the first one.')}`;
@@ -301,8 +303,127 @@ window.Pages['retail-dashboard'] = (() => {
   }
 
   /* ── Render ───────────────────────────────────────────────────────── */
+  function tabBody() {
+    if (_tab === 'dashboard') return dashboardTab();
+    if (_tab === 'expenses') return _expenses ? expensesTab() : H.spinner('Loading expenses…');
+    if (_tab === 'settle') return _settle ? settleTab() : H.spinner('Loading month totals…');
+    if (_tab === 'deleted') return _deleted ? deletedTab() : H.spinner('Loading the deleted log…');
+    return '';
+  }
+
+  /* ── Monthly Settlement — each branch spends through the month and gets
+     one cheque at month end ("maine October ka cheque de diya"). One row per
+     branch + month: the expense total and, once paid, that cheque. ────── */
+  function settleTab() {
+    const rows = _settle.rows || [];
+    if (!rows.length) return H.empty('No expenses yet', 'Month totals show here once expenses are logged.');
+    const pill = (bg, fg, t) => `<span style="display:inline-block;background:${bg};color:${fg};border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:700;">${t}</span>`;
+    return H.table(
+      ['Month', 'Branch', { label: 'Entries', align: 'right' }, { label: 'Expense Total', align: 'right' }, 'Settlement', ''],
+      rows.map((r) => {
+        const s = r.settlement;
+        const changed = s && Math.abs(Number(s.total) - Number(r.total)) > 0.005;
+        const key = `data-b="${H.esc(r.branch_name)}" data-m="${H.esc(r.month)}"`;
+        return [
+          `<b style="color:#0f172a;">${H.esc(monthLabel(r.month))}</b>`,
+          H.esc(r.branch_name || '—'),
+          String(r.count),
+          `<span style="white-space:nowrap;font-weight:700;">${rupees(r.total)}</span>`,
+          s ? pill('#dcfce7', '#166534', 'Settled')
+              + `<div style="font-size:11.5px;color:#475569;margin-top:3px;">${s.cheque_no ? 'Cheque #' + H.esc(s.cheque_no) : ''}${s.cheque_date ? ' · ' + H.esc(H.fmtDate(s.cheque_date)) : ''}${s.cheque_amount != null ? ' · ' + rupees(s.cheque_amount) : ''}</div>`
+              + (s.note ? `<div style="font-size:11px;color:#64748b;">${H.esc(s.note)}</div>` : '')
+              + `<div style="font-size:11px;color:#94a3b8;">by ${H.esc(s.settled_by)}</div>`
+              + (changed ? `<div style="font-size:11px;color:#b45309;font-weight:600;">Expenses changed after settling (was ${rupees(s.total)})</div>` : '')
+            : pill('#fef3c7', '#92400e', 'Pending'),
+          !_settle.canSettle ? ''
+            : s ? `<button type="button" class="btn-secondary btn-sm rd-settle" ${key}>Edit</button>${H.isAdmin() ? ` <button type="button" class="btn-secondary btn-sm rd-unsettle" ${key}>Undo</button>` : ''}`
+            : `<button type="button" class="btn-primary btn-sm rd-settle" ${key}>Settle</button>`,
+        ];
+      }),
+      { maxHeight: '620px', cards: true },
+    );
+  }
+
+  function openSettle(branch, month) {
+    const r = (_settle.rows || []).find((x) => x.branch_name === branch && x.month === month);
+    if (!r) return;
+    const s = r.settlement || {};
+    H.openModal({
+      id: 'rds', title: 'Settle ' + monthLabel(month) + (branch ? ' · ' + branch : ''), subtitle: 'Expense total ' + rupees(r.total) + ' (' + r.count + ' entries)',
+      width: 440, confirmText: 'Mark Settled',
+      bodyHTML: `<div style="display:flex;flex-direction:column;gap:12px;">
+          <label style="font-size:12px;font-weight:600;color:#475569;">Cheque No.
+            <input type="text" id="rds-no" value="${H.esc(s.cheque_no || '')}" style="${H.CONTROL}margin-top:4px;" /></label>
+          <label style="font-size:12px;font-weight:600;color:#475569;">Cheque Date
+            <input type="date" id="rds-date" value="${H.esc(s.cheque_date || Utils.todayISO())}" style="${H.CONTROL}margin-top:4px;" /></label>
+          <label style="font-size:12px;font-weight:600;color:#475569;">Cheque Amount
+            <input type="number" step="0.01" inputmode="decimal" id="rds-amt" value="${H.esc(s.cheque_amount != null ? s.cheque_amount : r.total)}" style="${H.CONTROL}margin-top:4px;" /></label>
+          <label style="font-size:12px;font-weight:600;color:#475569;">Note (optional)
+            <input type="text" id="rds-note" value="${H.esc(s.note || '')}" style="${H.CONTROL}margin-top:4px;" /></label>
+        </div>`,
+      onConfirm: async () => {
+        await H.post('/api/retail-dashboard/settlements', { branch, month, chequeNo: H.val('rds-no'), chequeDate: H.val('rds-date'), chequeAmount: H.val('rds-amt'), note: H.val('rds-note') });
+        H.closeModal('rds');
+        H.toast(monthLabel(month) + ' settled', 'success');
+        await reloadSettle();
+      },
+    });
+  }
+
+  function deletedTab() {
+    if (!_deleted.length) return H.empty('Nothing deleted', 'Expenses deleted from the Expenses tab are kept here with who deleted them and why.');
+    return H.table(
+      ['Deleted On', 'Deleted By', 'Reason', 'Expense Date', 'Branch', { label: 'Item', m: 'title' }, { label: 'Amount', align: 'right' }, 'Entered By'],
+      _deleted.map((d) => [
+        H.esc(H.fmtDate(String(d.deleted_at || '').slice(0, 10))),
+        H.esc(d.deleted_by),
+        `<span style="display:inline-block;max-width:240px;white-space:normal;">${H.esc(d.reason)}</span>`,
+        H.esc(H.fmtDate(d.row.entry_date)),
+        H.esc(d.row.branch_name || '—'),
+        `<b>${H.esc(d.row.item_name || '')}</b> <span style="color:#94a3b8;font-size:11px;">${H.esc(d.id)}</span>`,
+        rupees(d.row.amount),
+        H.esc(d.row.created_by || ''),
+      ]),
+      { maxHeight: '620px', cards: true },
+    );
+  }
+
+  function deleteExpense(id) {
+    const r = (_expenses?.rows || []).find((x) => x.id === id);
+    if (!r) return;
+    H.openModal({
+      id: 'rdd', title: 'Delete this expense?', subtitle: `${H.fmtDate(r.entry_date)} · ${r.branch_name || ''} · ${r.item_name} · ${rupees(r.amount)}`,
+      width: 440, confirmText: 'Delete',
+      bodyHTML: `<label style="font-size:12px;font-weight:600;color:#475569;">Why is it being deleted?
+          <input type="text" id="rdd-reason" placeholder="e.g. entered by mistake / duplicate" style="${H.CONTROL}margin-top:4px;" /></label>
+        <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">It moves to the Deleted Log with your name and this reason.</div>`,
+      onOpen: () => document.getElementById('rdd-reason')?.focus(),
+      onConfirm: async () => {
+        const reason = H.val('rdd-reason');
+        if (!reason) throw new Error('Write why it is being deleted');
+        await Utils.apiFetch('/api/retail-dashboard/expenses/' + encodeURIComponent(id), { method: 'DELETE', body: JSON.stringify({ reason }) });
+        H.closeModal('rdd');
+        H.toast('Expense deleted', 'success');
+        _settle = null; _deleted = null;
+        loadSummary().catch(() => {});
+        await reloadExpenses();
+      },
+    });
+  }
+
+  async function reloadSettle() {
+    try { _settle = await H.api('/api/retail-dashboard/settlements'); } catch (e) { H.fail(e); _settle = { rows: [], canSettle: false }; }
+    render();
+  }
+
   async function switchTab(tab) {
     _tab = tab;
+    if (tab === 'settle' && !_settle) { render(); return reloadSettle(); }
+    if (tab === 'deleted' && !_deleted) {
+      render();
+      try { _deleted = await H.api('/api/retail-dashboard/deleted'); } catch (e) { H.fail(e); _deleted = []; }
+      return render();
+    }
     if (tab === 'expenses' && !_expenses) {
       const body = document.getElementById('rd-tab-body');
       if (body) body.innerHTML = H.spinner('Loading expenses…');
@@ -360,8 +481,8 @@ window.Pages['retail-dashboard'] = (() => {
           `${H.isAdmin() ? '<button id="rd-report" class="btn-secondary btn-sm">Email Report</button>' : ''}
            <button id="rd-lists" class="btn-secondary btn-sm">Manage Lists</button>
            <button id="rd-new" class="btn-primary btn-sm">+ New Expense</button>`)}
-        ${H.tabs('rd', [{ key: 'dashboard', label: 'Dashboard' }, { key: 'expenses', label: 'Expenses' }], _tab)}
-        <div id="rd-tab-body">${_tab === 'dashboard' ? dashboardTab() : (_expenses ? expensesTab() : H.spinner('Loading expenses…'))}</div>
+        ${H.tabs('rd', [{ key: 'dashboard', label: 'Dashboard' }, { key: 'expenses', label: 'Expenses' }, { key: 'settle', label: 'Monthly Settlement' }].concat(_config.canDelete ? [{ key: 'deleted', label: 'Deleted Log' }] : []), _tab)}
+        <div id="rd-tab-body">${tabBody()}</div>
       </div>`;
     bind();
   }
@@ -372,6 +493,17 @@ window.Pages['retail-dashboard'] = (() => {
     on('rd-new', 'click', openNew);
     on('rd-lists', 'click', openLists);
     on('rd-report', 'click', openReport);
+    if (_tab === 'expenses') {
+      document.querySelectorAll('.rd-del').forEach((b) => b.addEventListener('click', () => deleteExpense(b.dataset.id)));
+    }
+    if (_tab === 'settle') {
+      document.querySelectorAll('.rd-settle').forEach((b) => b.addEventListener('click', () => openSettle(b.dataset.b, b.dataset.m)));
+      document.querySelectorAll('.rd-unsettle').forEach((b) => b.addEventListener('click', async () => {
+        if (!await Utils.showConfirm('Undo the settlement of ' + monthLabel(b.dataset.m) + (b.dataset.b ? ' · ' + b.dataset.b : '') + '?', { title: 'Undo settlement', confirmText: 'Undo' })) return;
+        try { await Utils.apiFetch('/api/retail-dashboard/settlements', { method: 'DELETE', body: JSON.stringify({ branch: b.dataset.b, month: b.dataset.m }) }); } catch (e) { return H.fail(e); }
+        reloadSettle();
+      }));
+    }
     if (_tab === 'expenses') {
       on('rd-month', 'change', (e) => { _filters.month = e.target.value; reloadExpenses(); });
       on('rd-branch', 'change', (e) => { _filters.branch = e.target.value; reloadExpenses(); });

@@ -4445,7 +4445,7 @@ async function _rdRemoveConfig(type, value) {
 }
 
 app.get('/api/retail-dashboard/config', requireAuth, requireAdminOrPage('retail-dashboard'), async (req, res) => {
-  try { await ensureSchema(); return res.json(await _rdConfig()); }
+  try { await ensureSchema(); return res.json({ ...(await _rdConfig()), canDelete: _rdCanDelete(req.session.user) }); }
   catch (e) { return res.status(500).json({ error: e.message }); }
 });
 
@@ -4553,6 +4553,156 @@ app.get('/api/retail-dashboard/expenses/:id/invoice', requireAuth, requireAdminO
     return res.download(abs, row.invoice_name || row.invoice_file, (err) => {
       if (err && !res.headersSent) res.status(404).json({ error: 'File is missing on the server' });
     });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+// ── Delete + deleted log, month-wise settlement (Saloni ma'am, 30 Nov 2026) ──
+// "Satellite me ek expense voucher galti se daal diya … delete ka option
+// chahiye, lekin jo bhi delete ho uska log chahiye" — only an Admin or
+// Archana (HR/admin, matched by name like the Hiring FMS defaults) may
+// delete, a reason is required, and the whole row is copied into
+// retail_expense_deleted before it goes.
+// "Har mahine ka total, uske saamne settlement — maine October ka cheque de
+// diya" — the branch spends through the month and gets one cheque at month
+// end; a settlement row per branch + month records that cheque.
+function _rdCanDelete(user) {
+  if (!user) return false;
+  if (isAdminUser(user)) return true;
+  return String(user.name || '').toLowerCase().split(/\s+/).includes('archana');
+}
+let _rdExtraReady = false;
+async function _rdEnsureExtraTables() {
+  if (!USE_DB || _rdExtraReady) return;
+  await pool.query(`CREATE TABLE IF NOT EXISTS retail_expense_deleted (
+    id VARCHAR(16) NOT NULL, row_json TEXT, reason VARCHAR(500) DEFAULT '',
+    deleted_by VARCHAR(255) DEFAULT '', deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY (deleted_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS retail_expense_settlements (
+    branch_name VARCHAR(100) NOT NULL, month CHAR(7) NOT NULL,
+    total DECIMAL(15,2) NOT NULL DEFAULT 0, cheque_no VARCHAR(64) DEFAULT '', cheque_date DATE DEFAULT NULL,
+    cheque_amount DECIMAL(15,2) DEFAULT NULL, note VARCHAR(500) DEFAULT '',
+    settled_by VARCHAR(255) DEFAULT '', settled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (branch_name, month)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  _rdExtraReady = true;
+}
+
+app.delete('/api/retail-dashboard/expenses/:id', requireAuth, requireAdminOrPage('retail-dashboard'), async (req, res) => {
+  try {
+    await ensureSchema(); await _rdEnsureTable(); await _rdEnsureExtraTables();
+    const user = req.session.user;
+    if (!_rdCanDelete(user)) return res.status(403).json({ error: 'Only an Admin or Archana can delete an expense' });
+    const id = String(req.params.id || '');
+    if (!/^RE\d+$/.test(id)) return res.status(400).json({ error: 'Bad request' });
+    const reason = String(req.body?.reason || '').trim().slice(0, 500);
+    if (!reason) return res.status(400).json({ error: 'Write why it is being deleted' });
+    const by = user.name || user.email || '';
+    let row;
+    if (USE_DB) {
+      row = (await q('SELECT * FROM retail_expenses WHERE id=$1', [id]))[0];
+      if (!row) return res.status(404).json({ error: 'Expense not found' });
+      await q('INSERT INTO retail_expense_deleted (id,row_json,reason,deleted_by) VALUES ($1,$2,$3,$4)', [id, JSON.stringify(rdOut(row)), reason, by]);
+      await q('DELETE FROM retail_expenses WHERE id=$1', [id]);
+    } else {
+      const store = await readStore();
+      const list = store.retailExpenses || [];
+      row = list.find((r) => r.id === id);
+      if (!row) return res.status(404).json({ error: 'Expense not found' });
+      store.retailExpenses = list.filter((r) => r.id !== id);
+      store.retailExpenseDeleted = store.retailExpenseDeleted || [];
+      store.retailExpenseDeleted.push({ id, row_json: JSON.stringify(rdOut(row)), reason, deleted_by: by, deleted_at: new Date().toISOString() });
+      await writeStore(store);
+    }
+    console.log('[retail-dashboard] expense', id, 'deleted by', by, '-', reason);
+    return res.json({ success: true });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/retail-dashboard/deleted', requireAuth, requireAdminOrPage('retail-dashboard'), async (req, res) => {
+  try {
+    await ensureSchema(); await _rdEnsureExtraTables();
+    if (!_rdCanDelete(req.session.user)) return res.status(403).json({ error: 'Forbidden' });
+    const rows = USE_DB
+      ? await q('SELECT * FROM retail_expense_deleted ORDER BY deleted_at DESC', [])
+      : ((await readStore()).retailExpenseDeleted || []).slice().reverse();
+    return res.json(rows.map((r) => {
+      let row = {}; try { row = JSON.parse(r.row_json || '{}'); } catch { /* keep blank */ }
+      return { id: r.id, reason: r.reason || '', deleted_by: r.deleted_by || '', deleted_at: r.deleted_at, row };
+    }));
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+// Month × branch totals with their settlement (if any), newest month first.
+app.get('/api/retail-dashboard/settlements', requireAuth, requireAdminOrPage('retail-dashboard'), async (req, res) => {
+  try {
+    await ensureSchema(); await _rdEnsureExtraTables();
+    const totals = new Map();
+    for (const r of (await _rdAllRows()).map(rdOut)) {
+      const month = r.entry_date.slice(0, 7);
+      if (!month) continue;
+      const k = (r.branch_name || '') + '|' + month;
+      const t = totals.get(k) || { branch_name: r.branch_name || '', month, total: 0, count: 0 };
+      t.total += r.amount; t.count += 1;
+      totals.set(k, t);
+    }
+    const settled = USE_DB
+      ? await q('SELECT * FROM retail_expense_settlements', [])
+      : ((await readStore()).retailExpenseSettlements || []);
+    const d = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : (v ? String(v).slice(0, 10) : ''));
+    for (const s of settled) {
+      const k = s.branch_name + '|' + s.month;
+      const t = totals.get(k) || { branch_name: s.branch_name, month: s.month, total: 0, count: 0 };
+      t.settlement = { total: Number(s.total || 0), cheque_no: s.cheque_no || '', cheque_date: d(s.cheque_date),
+        cheque_amount: s.cheque_amount != null ? Number(s.cheque_amount) : null, note: s.note || '', settled_by: s.settled_by || '', settled_at: s.settled_at };
+      totals.set(k, t);
+    }
+    const rows = [...totals.values()].sort((a, b) => b.month.localeCompare(a.month) || a.branch_name.localeCompare(b.branch_name));
+    return res.json({ rows, canSettle: isAdminUser(req.session.user) || _rdCanDelete(req.session.user) });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/retail-dashboard/settlements', requireAuth, requireAdminOrPage('retail-dashboard'), async (req, res) => {
+  try {
+    await ensureSchema(); await _rdEnsureExtraTables();
+    const user = req.session.user;
+    if (!(isAdminUser(user) || _rdCanDelete(user))) return res.status(403).json({ error: 'Only an Admin can settle a month' });
+    const b = req.body || {};
+    const branch = String(b.branch || '').trim().slice(0, 100);
+    const month = String(b.month || '');
+    if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'Pick a month' });
+    const chequeNo = String(b.chequeNo || '').trim().slice(0, 64);
+    const chequeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.chequeDate || '')) ? b.chequeDate : null;
+    if (!chequeNo && !String(b.note || '').trim()) return res.status(400).json({ error: 'Enter the cheque number (or a note on how it was paid)' });
+    const amount = b.chequeAmount === '' || b.chequeAmount == null ? null : toAmount(b.chequeAmount);
+    const total = (await _rdAllRows()).map(rdOut).filter((r) => (r.branch_name || '') === branch && r.entry_date.slice(0, 7) === month).reduce((n, r) => n + r.amount, 0);
+    const row = { branch_name: branch, month, total, cheque_no: chequeNo, cheque_date: chequeDate, cheque_amount: amount,
+      note: String(b.note || '').trim().slice(0, 500), settled_by: user.name || user.email || '' };
+    if (USE_DB) {
+      await q(`INSERT INTO retail_expense_settlements (branch_name,month,total,cheque_no,cheque_date,cheque_amount,note,settled_by)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON DUPLICATE KEY UPDATE total=VALUES(total), cheque_no=VALUES(cheque_no), cheque_date=VALUES(cheque_date),
+                 cheque_amount=VALUES(cheque_amount), note=VALUES(note), settled_by=VALUES(settled_by), settled_at=CURRENT_TIMESTAMP`,
+        [row.branch_name, row.month, row.total, row.cheque_no, row.cheque_date, row.cheque_amount, row.note, row.settled_by]);
+    } else {
+      const store = await readStore();
+      store.retailExpenseSettlements = (store.retailExpenseSettlements || []).filter((s) => !(s.branch_name === branch && s.month === month));
+      store.retailExpenseSettlements.push({ ...row, settled_at: new Date().toISOString() });
+      await writeStore(store);
+    }
+    return res.json({ success: true });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/retail-dashboard/settlements', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    await ensureSchema(); await _rdEnsureExtraTables();
+    const branch = String(req.body?.branch || ''), month = String(req.body?.month || '');
+    if (USE_DB) await q('DELETE FROM retail_expense_settlements WHERE branch_name=$1 AND month=$2', [branch, month]);
+    else {
+      const store = await readStore();
+      store.retailExpenseSettlements = (store.retailExpenseSettlements || []).filter((s) => !(s.branch_name === branch && s.month === month));
+      await writeStore(store);
+    }
+    return res.json({ success: true });
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });
 
@@ -6974,6 +7124,7 @@ const retailSales = mountRetailSales(app, {
 });
 mountRetailCreditors(app, {
   q, ensureSchema, requireAuth, useDb: USE_DB,
+  getMailer, appOrigin: APP_ORIGIN, tokenFor: leaveTokenFor, readToken: readLeaveToken, actionPage: _leaveActionPage,
   branches: () => _rdBranches(),
   isAdmin: async (user) => isSuperAdmin(user) || isAdminUser(user),
   canOpen: _canOpenPageKey('retail-creditors'),

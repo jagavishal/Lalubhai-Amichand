@@ -92,7 +92,7 @@ window.Pages['retail-sales'] = (() => {
     const tabs = [
       { key: 'entry', label: 'Daily Entry' },
       { key: 'register', label: 'Register' },
-      { key: 'credit', label: 'Udhaar (Credit)' },
+      { key: 'credit', label: 'Credit Sale' },
     ];
     if (M.admin) tabs.push({ key: 'settings', label: 'Settings' });
     const body = !_branch ? H.empty('No branches yet', 'Add the branches on Retail Dashboard → Manage Lists.')
@@ -203,7 +203,7 @@ window.Pages['retail-sales'] = (() => {
             <input id="rs-${k}" data-f="${k}" class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(val(k))}" /></div>`).join('')}
         </div>`).join('')}
         <div class="se-group" style="border-left-color:#7c3aed;">
-          <h3 style="color:#7c3aed;">Udhaar (credit)</h3>
+          <h3 style="color:#7c3aed;">Credit Sale</h3>
           <datalist id="rs-parties">${(d.parties || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
           <div id="rs-credit">${lines.map(creditRow).join('')}</div>
           <button type="button" class="se-add" id="rs-add-credit">+ Add party</button>
@@ -226,7 +226,7 @@ window.Pages['retail-sales'] = (() => {
         <button type="button" data-del-credit title="Remove" style="width:50px;height:50px;border-radius:10px;border:2px solid #fecaca;background:#fff;color:#dc2626;font-size:20px;cursor:pointer;">✕</button>
       </div>
       <div class="two">
-        <div><small>Udhaar given</small><input class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(c.sale || '')}" data-c="sale" /></div>
+        <div><small>Credit sale</small><input class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(c.sale || '')}" data-c="sale" /></div>
         <div><small>Money came back</small><input class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(c.received || '')}" data-c="received" /></div>
       </div></div>`;
 
@@ -251,7 +251,7 @@ window.Pages['retail-sales'] = (() => {
     const close = DAY.cash_open + v('cash_sales') + v('cash_received') - v('sales_return') - v('cash_expense') - v('cash_deposit');
     box.innerHTML = `<div><small>Total sale</small><b>${money(total)}</b></div>
       <div class="cash"><small>Cash in drawer</small><b>${money(close)}</b></div>
-      <div class="cred"><small>Udhaar pending</small><b>${money(DAY.credit_open + cs - cr)}</b></div>`;
+      <div class="cred"><small>Credit sale pending</small><b>${money(DAY.credit_open + cs - cr)}</b></div>`;
     const put = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = money(n); };
     put('rs-charge-card', v('card_sales') - v('card_received'));
     put('rs-charge-upi', v('upi_sales') - v('upi_received'));
@@ -328,7 +328,7 @@ window.Pages['retail-sales'] = (() => {
   function settleForm(p) {
     const parties = (CREDIT?.parties || []).map((x) => x.party);
     H.openModal({
-      id: 'rs-settle', width: 460, title: p ? `Settle — ${p.party}` : 'Money received against udhaar',
+      id: 'rs-settle', width: 460, title: p ? `Settle — ${p.party}` : 'Money received against credit sale',
       subtitle: p ? `Balance ${money(p.balance)} · ${_branch}` : _branch,
       bodyHTML: `${H.grid(
         (p ? '' : `<div style="grid-column:span 2;"><label style="${H.LABEL}">Party</label><input id="st-party" list="st-parties" style="${H.CONTROL}" placeholder="Name as typed on the sale" /><datalist id="st-parties">${parties.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>`)
