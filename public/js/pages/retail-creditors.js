@@ -21,6 +21,8 @@ window.Pages['retail-creditors'] = (() => {
   let _month = '';       // '' = all months, else 'YYYY-MM' (bill month)
   let _q = '';
   let _ticked = new Set();
+  let _view = 'list';    // list | report (Settlement Report tab)
+  let _rmonth = '';      // Settlement Report: cheque month, '' = all
 
   const KEY = 'rc-branch';
   const remember = (b) => { try { localStorage.setItem(KEY, b); } catch { /* private window */ } };
@@ -83,7 +85,9 @@ window.Pages['retail-creditors'] = (() => {
       </style>
       ${H.header('Creditor List', 'Shop bills by party — days, overdue past ' + M.dueDays + ' days, and cheque settlement',
         '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button id="rc-add" class="btn-secondary btn-sm">+ Add Bill</button><button id="rc-up" class="btn-primary btn-sm">+ Upload Bills (Excel)</button></div>')}
-      <div class="rc-shops">${M.branches.map((b) => `<button class="rc-shop${b === _branch ? ' on' : ''}" data-shop="${esc(b)}">${esc(b)}</button>`).join('')}</div>
+      <div class="rc-shops">${M.branches.map((b) => `<button class="rc-shop${_view === 'list' && b === _branch ? ' on' : ''}" data-shop="${esc(b)}">${esc(b)}</button>`).join('')}
+        <button class="rc-shop${_view === 'report' ? ' on' : ''}" id="rc-tab-report" style="${_view === 'report' ? '' : 'border-color:#bbf7d0;color:#15803d;'}">Settlement Report</button></div>
+      ${_view === 'report' ? reportHTML() : `
       <div class="rc-cards">
         <div class="rc-card"><div class="l">Outstanding</div><div class="v">${amt(sum(open))}</div><div style="font-size:11.5px;color:#64748b;">${open.length} bills · ${new Set(open.map((b) => b.party)).size} parties</div></div>
         <div class="rc-card" style="border-color:#fecaca;"><div class="l" style="color:#dc2626;">Overdue (&gt; ${M.dueDays} days)</div><div class="v" style="color:#dc2626;">${amt(sum(overdue))}</div><div style="font-size:11.5px;color:#64748b;">${overdue.length} bills</div></div>
@@ -93,8 +97,7 @@ window.Pages['retail-creditors'] = (() => {
         <select id="rc-status" style="${H.CONTROL}max-width:170px;">${[['open', 'Open'], ['overdue', 'Overdue'], ['settled', 'Settled'], ['all', 'All']].map(([k, l]) => `<option value="${k}"${k === _status ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select id="rc-month" style="${H.CONTROL}max-width:170px;"><option value="">All months</option>${months.map((m) => `<option value="${m}"${m === _month ? ' selected' : ''}>${monName(m)}</option>`).join('')}</select>
         <input id="rc-q" value="${esc(_q)}" placeholder="Search party / bill no…" style="${H.CONTROL}max-width:260px;" />
-        <button class="btn-secondary btn-sm" id="rc-setrep" style="margin-left:auto;">Settlement Report</button>
-        <button class="btn-secondary btn-sm" id="rc-xlsx">Download Excel</button>
+        <button class="btn-secondary btn-sm" id="rc-xlsx" style="margin-left:auto;">Download Excel</button>
       </div>
       <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;max-height:66vh;">
         ${groups.length ? `<table class="rc-tbl"><thead><tr><th></th><th>Party Name</th><th>Bill Date</th><th>Bill No</th><th class="n">Amount</th><th class="n">Total Days</th><th class="n">Overdue</th><th>Status</th><th>Cheque No</th><th>Cheque Signing Date</th>${M.admin ? '<th></th>' : ''}</tr></thead><tbody>
@@ -119,7 +122,7 @@ window.Pages['retail-creditors'] = (() => {
       </div>
       ${_ticked.size ? `<div class="rc-bar"><b>${_ticked.size} bill${_ticked.size > 1 ? 's' : ''} ticked</b><span>${amt(tickSum)}</span>
         <button class="btn-primary btn-sm" id="rc-settle" style="margin-left:auto;background:#16a34a;">Settle — cheque no. &amp; date</button>
-        <button class="btn-secondary btn-sm" id="rc-clear">Clear</button></div>` : ''}
+        <button class="btn-secondary btn-sm" id="rc-clear">Clear</button></div>` : ''}`}
     </div>`;
     bind();
   }
@@ -271,46 +274,47 @@ window.Pages['retail-creditors'] = (() => {
     }
     return [...by.values()].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.party.localeCompare(b.party));
   }
-  function settlementReport() {
+  function reportHTML() {
     const months = [...new Set(B.bills.filter((b) => b.status === 'Settled' && b.cheque_date).map((b) => b.cheque_date.slice(0, 7)))].sort().reverse();
-    let month = '';
-    const table = () => {
-      const rows = settlements(month);
-      const total = rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0);
-      if (!rows.length) return '<div style="padding:28px;text-align:center;color:#94a3b8;font-size:13px;">No settled bills' + (month ? ' in ' + esc(monName(month)) : '') + ' yet.</div>';
-      return `<table class="rc-tbl"><thead><tr><th>Cheque Date</th><th>Cheque No</th><th>Party</th><th>Bills</th><th class="n">Amount</th></tr></thead><tbody>
-        ${rows.map((r) => `<tr><td>${dmy(r.date)}</td><td><b>${esc(r.no)}</b></td><td>${esc(r.party)}</td>
-          <td style="white-space:normal;color:#475569;">${r.bills.length} · ${r.bills.map((b) => esc(b.bill_no || dmy(b.bill_date))).join(', ')}</td>
-          <td class="n"><b>${amt(r.bills.reduce((x, b) => x + b.amount, 0))}</b></td></tr>`).join('')}
-        <tr class="grand"><td>Total</td><td>${new Set(rows.map((r) => r.no)).size} cheques</td><td></td><td>${rows.reduce((a, r) => a + r.bills.length, 0)} bills</td><td class="n">${amt(total)}</td></tr>
-        </tbody></table>`;
-    };
-    H.openModal({
-      id: 'rc-sr', width: 900, title: 'Settlement Report', subtitle: _branch + ' — bills paid, cheque by cheque',
-      bodyHTML: `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-          <select id="rcsr-month" style="${H.CONTROL}max-width:200px;"><option value="">All months</option>${months.map((m) => `<option value="${m}">${monName(m)}</option>`).join('')}</select>
-          <span style="font-size:11.5px;color:#64748b;">by the month of the cheque</span></div>
-        <div id="rcsr-body" style="border:1px solid #e2e8f0;border-radius:10px;overflow:auto;max-height:60vh;">${table()}</div>`,
-      confirmText: 'Download Excel',
-      onOpen: () => document.getElementById('rcsr-month').addEventListener('change', (e) => { month = e.target.value; document.getElementById('rcsr-body').innerHTML = table(); }),
-      onConfirm: async () => {
-        const XLSX = await Utils.loadXlsx();
-        if (!XLSX) throw new Error('Could not load the Excel library');
-        const rows = settlements(month);
-        const aoa = [[`Settlement Report — ${_branch}${month ? ' — ' + monName(month) : ''}`], [], ['Cheque Date', 'Cheque No', 'Party Name', 'Bill Date', 'Bill No', 'Amount']];
-        for (const r of rows) {
-          for (const b of r.bills) aoa.push([dmy(r.date), r.no, r.party, dmy(b.bill_date), b.bill_no, b.amount]);
-          aoa.push(['', `Cheque ${r.no} — total`, r.party, '', '', Math.round(r.bills.reduce((x, b) => x + b.amount, 0) * 100) / 100]);
-        }
-        aoa.push(['Grand Total', '', '', '', '', Math.round(rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0) * 100) / 100]);
-        const ws = XLSX.utils.aoa_to_sheet(aoa);
-        ws['!cols'] = [{ wch: 12 }, { wch: 22 }, { wch: 36 }, { wch: 12 }, { wch: 14 }, { wch: 14 }];
-        const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Settlement Report');
-        XLSX.writeFile(wb, `Settlement Report ${_branch}${month ? ' ' + month : ''}.xlsx`);
-        // The report stays open — the button is ready for another month.
-        ['rc-sr-ok', 'rc-sr-ok-top'].forEach((id) => { const b = document.getElementById(id); if (b) { b.disabled = false; b.textContent = 'Download Excel'; } });
-      },
-    });
+    if (_rmonth && !months.includes(_rmonth)) _rmonth = '';
+    const rows = settlements(_rmonth);
+    const total = rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0);
+    const nBills = rows.reduce((a, r) => a + r.bills.length, 0);
+    const nCheques = new Set(rows.map((r) => r.no)).size;
+    return `
+      <div class="rc-cards">
+        <div class="rc-card"><div class="l" style="color:#15803d;">Paid${_rmonth ? ' — ' + esc(monName(_rmonth)) : ''}</div><div class="v" style="color:#15803d;">${amt(total)}</div><div style="font-size:11.5px;color:#64748b;">${esc(_branch)}</div></div>
+        <div class="rc-card"><div class="l">Cheques</div><div class="v">${nCheques}</div><div style="font-size:11.5px;color:#64748b;">${new Set(rows.map((r) => r.party)).size} parties</div></div>
+        <div class="rc-card"><div class="l">Bills settled</div><div class="v">${nBills}</div><div style="font-size:11.5px;color:#64748b;">by the month of the cheque</div></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <select id="rcsr-shop" style="${H.CONTROL}max-width:170px;">${M.branches.map((b) => `<option${b === _branch ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
+        <select id="rcsr-month" style="${H.CONTROL}max-width:170px;"><option value="">All months</option>${months.map((m) => `<option value="${m}"${m === _rmonth ? ' selected' : ''}>${monName(m)}</option>`).join('')}</select>
+        <button class="btn-secondary btn-sm" id="rcsr-xlsx" style="margin-left:auto;">Download Excel</button>
+      </div>
+      <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;max-height:66vh;">
+        ${rows.length ? `<table class="rc-tbl"><thead><tr><th>Cheque Date</th><th>Cheque No</th><th>Party</th><th>Bills</th><th class="n">Amount</th></tr></thead><tbody>
+          ${rows.map((r) => `<tr><td>${dmy(r.date)}</td><td><b>${esc(r.no)}</b></td><td>${esc(r.party)}</td>
+            <td style="white-space:normal;color:#475569;">${r.bills.length} · ${r.bills.map((b) => esc(b.bill_no || dmy(b.bill_date))).join(', ')}</td>
+            <td class="n"><b>${amt(r.bills.reduce((x, b) => x + b.amount, 0))}</b></td></tr>`).join('')}
+          <tr class="grand"><td>Total</td><td>${nCheques} cheque${nCheques === 1 ? '' : 's'}</td><td></td><td>${nBills} bills</td><td class="n">${amt(total)}</td></tr>
+          </tbody></table>` : `<div style="padding:28px;text-align:center;color:#94a3b8;font-size:13px;">No settled bills for ${esc(_branch)}${_rmonth ? ' in ' + esc(monName(_rmonth)) : ''} yet — tick bills in the shop's list and Settle them.</div>`}
+      </div>`;
+  }
+  async function downloadSettlement() {
+    const XLSX = await Utils.loadXlsx();
+    if (!XLSX) throw new Error('Could not load the Excel library');
+    const rows = settlements(_rmonth);
+    const aoa = [[`Settlement Report — ${_branch}${_rmonth ? ' — ' + monName(_rmonth) : ''}`], [], ['Cheque Date', 'Cheque No', 'Party Name', 'Bill Date', 'Bill No', 'Amount']];
+    for (const r of rows) {
+      for (const b of r.bills) aoa.push([dmy(r.date), r.no, r.party, dmy(b.bill_date), b.bill_no, b.amount]);
+      aoa.push(['', `Cheque ${r.no} — total`, r.party, '', '', Math.round(r.bills.reduce((x, b) => x + b.amount, 0) * 100) / 100]);
+    }
+    aoa.push(['Grand Total', '', '', '', '', Math.round(rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0) * 100) / 100]);
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 12 }, { wch: 22 }, { wch: 36 }, { wch: 12 }, { wch: 14 }, { wch: 14 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Settlement Report');
+    XLSX.writeFile(wb, `Settlement Report ${_branch}${_rmonth ? ' ' + _rmonth : ''}.xlsx`);
   }
 
   async function downloadXlsx() {
@@ -334,12 +338,18 @@ window.Pages['retail-creditors'] = (() => {
   function bind() {
     const $ = (id) => document.getElementById(id);
     document.querySelectorAll('[data-shop]').forEach((b) => b.addEventListener('click', async () => {
-      _branch = b.getAttribute('data-shop'); remember(_branch); _ticked.clear(); _month = '';
+      _branch = b.getAttribute('data-shop'); remember(_branch); _ticked.clear(); _month = ''; _view = 'list';
       try { await loadBills(); render(); } catch (e) { H.fail(e); }
     }));
     $('rc-up')?.addEventListener('click', uploadForm);
     $('rc-add')?.addEventListener('click', addForm);
-    $('rc-setrep')?.addEventListener('click', settlementReport);
+    $('rc-tab-report')?.addEventListener('click', () => { _view = 'report'; _ticked.clear(); render(); });
+    $('rcsr-month')?.addEventListener('change', (e) => { _rmonth = e.target.value; render(); });
+    $('rcsr-shop')?.addEventListener('change', async (e) => {
+      _branch = e.target.value; remember(_branch); _rmonth = '';
+      try { await loadBills(); render(); } catch (err) { H.fail(err); }
+    });
+    $('rcsr-xlsx')?.addEventListener('click', () => downloadSettlement().catch(H.fail));
     $('rc-status')?.addEventListener('change', (e) => { _status = e.target.value; render(); });
     $('rc-month')?.addEventListener('change', (e) => { _month = e.target.value; render(); });
     let t;
