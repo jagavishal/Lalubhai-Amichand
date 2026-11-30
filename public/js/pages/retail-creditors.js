@@ -82,7 +82,7 @@ window.Pages['retail-creditors'] = (() => {
         .rc-bar { position:sticky; bottom:10px; background:#0f172a; color:#fff; border-radius:12px; padding:10px 14px; display:flex; gap:12px; align-items:center; margin-top:10px; }
       </style>
       ${H.header('Creditor List', 'Shop bills by party — days, overdue past ' + M.dueDays + ' days, and cheque settlement',
-        '<button id="rc-up" class="btn-primary btn-sm">+ Upload Bills (Excel)</button>')}
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button id="rc-add" class="btn-secondary btn-sm">+ Add Bill</button><button id="rc-up" class="btn-primary btn-sm">+ Upload Bills (Excel)</button></div>')}
       <div class="rc-shops">${M.branches.map((b) => `<button class="rc-shop${b === _branch ? ' on' : ''}" data-shop="${esc(b)}">${esc(b)}</button>`).join('')}</div>
       <div class="rc-cards">
         <div class="rc-card"><div class="l">Outstanding</div><div class="v">${amt(sum(open))}</div><div style="font-size:11.5px;color:#64748b;">${open.length} bills · ${new Set(open.map((b) => b.party)).size} parties</div></div>
@@ -201,6 +201,34 @@ window.Pages['retail-creditors'] = (() => {
     });
   }
 
+  function addForm() {
+    if (!_branch) { H.toast('Choose the shop first', 'error'); return; }
+    const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+    const parties = [...new Set((B?.bills || []).map((b) => b.party))].sort((a, b) => a.localeCompare(b));
+    H.openModal({
+      id: 'rc-add-m', width: 560, title: 'Add bill', subtitle: _branch + ' — a minus amount is a credit note',
+      bodyHTML: H.grid(`<div style="grid-column:1/-1;"><label style="${H.LABEL}">Party Name <span style="color:#ef4444">*</span></label>
+          <select id="rca-party" style="${H.CONTROL}"><option value="">— Select party —</option>${parties.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}<option value="__new">+ New party…</option></select>
+          <input id="rca-new" placeholder="New party name" style="${H.CONTROL}display:none;margin-top:6px;" /></div>`
+        + H.field('rca-date', 'Bill Date', today, { type: 'date', required: true })
+        + H.field('rca-no', 'Bill No', '')
+        + H.field('rca-amt', 'Amount', '', { type: 'number', step: '0.01', required: true })),
+      confirmText: 'Add',
+      onOpen: () => {
+        const sel = document.getElementById('rca-party'), nw = document.getElementById('rca-new');
+        sel.addEventListener('change', () => { nw.style.display = sel.value === '__new' ? '' : 'none'; if (sel.value === '__new') nw.focus(); });
+        sel.focus();
+      },
+      onConfirm: async () => {
+        const sel = document.getElementById('rca-party').value;
+        const party = (sel === '__new' ? document.getElementById('rca-new').value : sel).trim();
+        if (!party) throw new Error(sel === '__new' ? 'Type the new party name' : 'Choose the party');
+        await H.post('/api/retail-creditors/bills', { branch: _branch, party, bill_date: H.val('rca-date'), bill_no: H.val('rca-no'), amount: H.val('rca-amt') });
+        H.closeModal('rc-add-m'); H.toast('Bill added — ' + party); await loadBills(); render();
+      },
+    });
+  }
+
   function editForm(b) {
     H.openModal({
       id: 'rc-ed', width: 560, title: 'Edit bill', subtitle: _branch,
@@ -249,6 +277,7 @@ window.Pages['retail-creditors'] = (() => {
       try { await loadBills(); render(); } catch (e) { H.fail(e); }
     }));
     $('rc-up')?.addEventListener('click', uploadForm);
+    $('rc-add')?.addEventListener('click', addForm);
     $('rc-status')?.addEventListener('change', (e) => { _status = e.target.value; render(); });
     $('rc-month')?.addEventListener('change', (e) => { _month = e.target.value; render(); });
     let t;

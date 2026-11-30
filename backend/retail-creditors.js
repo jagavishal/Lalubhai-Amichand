@@ -250,6 +250,23 @@ function mountRetailCreditors(app, ctx) {
     return { ok: true, added, duplicates: dup, settled, skipped: p.skipped };
   }));
 
+  // Add one bill by hand (30 Nov 2026: "yha se new bill add krne ka option bhi do").
+  app.post('/api/retail-creditors/bills', requireAuth, route(null, async (req) => {
+    const b = req.body || {};
+    const branch = await branchIn(b.branch);
+    const party = str(b.party) || bad('Party is required');
+    const date = dateIn(b.bill_date) || bad('Bill date is not valid');
+    const amount = money(b.amount);
+    if (amount == null || amount === 0) bad('Type the amount (minus for a credit note)');
+    const no = str(b.bill_no, 64);
+    const dup = await q('SELECT id FROM retail_creditor_bills WHERE branch=$1 AND LOWER(party)=LOWER($2) AND bill_date=$3 AND bill_no=$4 AND amount=$5 LIMIT 1',
+      [branch, party, date, no, round2(amount)]);
+    if (dup.length) bad('This bill is already in the list');
+    await q('INSERT INTO retail_creditor_bills (branch, party, bill_date, bill_no, amount, file_name, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [branch, party, date, no, round2(amount), 'Added by hand', req.rc.by]);
+    return { ok: true };
+  }));
+
   // Settle: cheque number + signing date on one or more bills of the shop.
   app.post('/api/retail-creditors/settle', requireAuth, route(null, async (req) => {
     const branch = await branchIn(req.body?.branch);
