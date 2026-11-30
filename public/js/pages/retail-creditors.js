@@ -93,7 +93,8 @@ window.Pages['retail-creditors'] = (() => {
         <select id="rc-status" style="${H.CONTROL}max-width:170px;">${[['open', 'Open'], ['overdue', 'Overdue'], ['settled', 'Settled'], ['all', 'All']].map(([k, l]) => `<option value="${k}"${k === _status ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select id="rc-month" style="${H.CONTROL}max-width:170px;"><option value="">All months</option>${months.map((m) => `<option value="${m}"${m === _month ? ' selected' : ''}>${monName(m)}</option>`).join('')}</select>
         <input id="rc-q" value="${esc(_q)}" placeholder="Search party / bill no…" style="${H.CONTROL}max-width:260px;" />
-        <button class="btn-secondary btn-sm" id="rc-xlsx" style="margin-left:auto;">Download Excel</button>
+        <button class="btn-secondary btn-sm" id="rc-setrep" style="margin-left:auto;">Settlement Report</button>
+        <button class="btn-secondary btn-sm" id="rc-xlsx">Download Excel</button>
       </div>
       <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;max-height:66vh;">
         ${groups.length ? `<table class="rc-tbl"><thead><tr><th></th><th>Party Name</th><th>Bill Date</th><th>Bill No</th><th class="n">Amount</th><th class="n">Total Days</th><th class="n">Overdue</th><th>Status</th><th>Cheque No</th><th>Cheque Signing Date</th>${M.admin ? '<th></th>' : ''}</tr></thead><tbody>
@@ -108,7 +109,7 @@ window.Pages['retail-creditors'] = (() => {
               <td class="n">${b.overdue_days ? `<span class="${b.status === 'Open' ? 'rc-od' : ''}">${b.overdue_days}</span>` : '-'}</td>
               <td>${b.status === 'Settled' ? '<span class="rc-tag" style="background:#dcfce7;color:#15803d;">Settled</span>'
                 : b.overdue_days ? '<span class="rc-tag" style="background:#fee2e2;color:#dc2626;">Overdue</span>' : '<span class="rc-tag" style="background:#eff6ff;color:#1d4ed8;">Due</span>'}</td>
-              <td>${esc(b.cheque_no)}</td><td>${dmy(b.cheque_date)}</td>
+              <td>${esc(b.cheque_no)}</td><td>${b.cheque_date ? dmy(b.cheque_date) : b.sign_date ? `<span style="color:#64748b;">${dmy(b.sign_date)}</span>` : ''}</td>
               ${M.admin ? `<td>${b.status === 'Settled' ? `<button class="btn-secondary btn-sm" data-unsettle="${b.id}" style="padding:2px 8px;font-size:11px;">Undo</button>` : ''}
                 <button class="btn-secondary btn-sm" data-edit="${b.id}" style="padding:2px 8px;font-size:11px;">Edit</button></td>` : ''}
             </tr>`).join('')}
@@ -128,7 +129,9 @@ window.Pages['retail-creditors'] = (() => {
     H.openModal({
       id: 'rc-upl', width: 640, title: 'Upload Bills', subtitle: 'Excel with Party Name · Bill Date · Bill No · Amount — a bill already uploaded is skipped',
       bodyHTML: `${H.grid(H.select('rcu-shop', 'Shop', _branch, M.branches, { required: true })
-        + `<div><label style="${H.LABEL}">Excel file <span style="color:#ef4444">*</span></label><input id="rcu-file" type="file" accept=".xlsx,.xls,.csv" style="${H.CONTROL}padding:6px;" /></div>`)}
+        + `<div><label style="${H.LABEL}">Excel file <span style="color:#ef4444">*</span></label><input id="rcu-file" type="file" accept=".xlsx,.xls,.csv" style="${H.CONTROL}padding:6px;" /></div>`
+        + H.field('rcu-sign', 'Cheque signing date', new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10), { type: 'date', required: true })
+        + `<div style="align-self:end;font-size:11.5px;color:#64748b;padding-bottom:8px;">Total Days and Overdue count up to this date — for every open bill of the shop.</div>`)}
         <div id="rcu-prev" style="margin-top:12px;"></div>`,
       confirmText: 'Upload',
       onOpen: () => {
@@ -173,7 +176,8 @@ window.Pages['retail-creditors'] = (() => {
       onConfirm: async () => {
         if (!sheet) throw new Error('Choose the Excel file');
         const shop = H.val('rcu-shop');
-        const r = await H.post('/api/retail-creditors/upload', { branch: shop, sheet, file_name: document.getElementById('rcu-file').files[0]?.name || '' });
+        if (!H.val('rcu-sign')) throw new Error('Pick the cheque signing date');
+        const r = await H.post('/api/retail-creditors/upload', { branch: shop, sheet, sign_date: H.val('rcu-sign'), file_name: document.getElementById('rcu-file').files[0]?.name || '' });
         H.closeModal('rc-upl');
         H.toast(`${r.added} bill${r.added === 1 ? '' : 's'} added${r.duplicates ? ` · ${r.duplicates} already there, skipped` : ''}${r.settled ? ` · ${r.settled} settled by the cheque no. in the sheet` : ''}`);
         _branch = shop; remember(shop);
@@ -212,7 +216,8 @@ window.Pages['retail-creditors'] = (() => {
           <input id="rca-new" placeholder="New party name" style="${H.CONTROL}display:none;margin-top:6px;" /></div>`
         + H.field('rca-date', 'Bill Date', today, { type: 'date', required: true })
         + H.field('rca-no', 'Bill No', '')
-        + H.field('rca-amt', 'Amount', '', { type: 'number', step: '0.01', required: true })),
+        + H.field('rca-amt', 'Amount', '', { type: 'number', step: '0.01', required: true })
+        + H.field('rca-sign', 'Cheque signing date', (B?.bills || []).filter((b) => b.status === 'Open' && b.sign_date).map((b) => b.sign_date).sort().pop() || today, { type: 'date' })),
       confirmText: 'Add',
       onOpen: () => {
         const sel = document.getElementById('rca-party'), nw = document.getElementById('rca-new');
@@ -223,7 +228,7 @@ window.Pages['retail-creditors'] = (() => {
         const sel = document.getElementById('rca-party').value;
         const party = (sel === '__new' ? document.getElementById('rca-new').value : sel).trim();
         if (!party) throw new Error(sel === '__new' ? 'Type the new party name' : 'Choose the party');
-        await H.post('/api/retail-creditors/bills', { branch: _branch, party, bill_date: H.val('rca-date'), bill_no: H.val('rca-no'), amount: H.val('rca-amt') });
+        await H.post('/api/retail-creditors/bills', { branch: _branch, party, bill_date: H.val('rca-date'), bill_no: H.val('rca-no'), amount: H.val('rca-amt'), sign_date: H.val('rca-sign') });
         H.closeModal('rc-add-m'); H.toast('Bill added — ' + party); await loadBills(); render();
       },
     });
@@ -233,10 +238,11 @@ window.Pages['retail-creditors'] = (() => {
     H.openModal({
       id: 'rc-ed', width: 560, title: 'Edit bill', subtitle: _branch,
       bodyHTML: H.grid(H.field('rce-party', 'Party Name', b.party, { required: true, span: 2 }) + H.field('rce-date', 'Bill Date', b.bill_date, { type: 'date', required: true })
-        + H.field('rce-no', 'Bill No', b.bill_no) + H.field('rce-amt', 'Amount', b.amount, { type: 'number', step: '0.01' })),
+        + H.field('rce-no', 'Bill No', b.bill_no) + H.field('rce-amt', 'Amount', b.amount, { type: 'number', step: '0.01' })
+        + H.field('rce-sign', 'Cheque signing date', b.sign_date || '', { type: 'date' })),
       confirmText: 'Save',
       onConfirm: async () => {
-        await H.patch(`/api/retail-creditors/bills/${b.id}`, { party: H.val('rce-party'), bill_date: H.val('rce-date'), bill_no: H.val('rce-no'), amount: H.val('rce-amt') });
+        await H.patch(`/api/retail-creditors/bills/${b.id}`, { party: H.val('rce-party'), bill_date: H.val('rce-date'), bill_no: H.val('rce-no'), amount: H.val('rce-amt'), sign_date: H.val('rce-sign') });
         H.closeModal('rc-ed'); H.toast('Saved'); await loadBills(); render();
       },
     });
@@ -252,6 +258,61 @@ window.Pages['retail-creditors'] = (() => {
     }
   }
 
+  /* Settlement Report (30 Nov 2026): what was paid, cheque by cheque — the
+     cheque, its date, the party, the bills it cleared and the amount. By the
+     month of the cheque; Excel has the cheques and every bill under them. */
+  function settlements(month) {
+    const s = B.bills.filter((b) => b.status === 'Settled' && (!month || String(b.cheque_date || '').slice(0, 7) === month));
+    const by = new Map();
+    for (const b of s) {
+      const k = [b.cheque_date || '', b.cheque_no, b.party].join('|');
+      if (!by.has(k)) by.set(k, { date: b.cheque_date || '', no: b.cheque_no, party: b.party, bills: [] });
+      by.get(k).bills.push(b);
+    }
+    return [...by.values()].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.party.localeCompare(b.party));
+  }
+  function settlementReport() {
+    const months = [...new Set(B.bills.filter((b) => b.status === 'Settled' && b.cheque_date).map((b) => b.cheque_date.slice(0, 7)))].sort().reverse();
+    let month = '';
+    const table = () => {
+      const rows = settlements(month);
+      const total = rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0);
+      if (!rows.length) return '<div style="padding:28px;text-align:center;color:#94a3b8;font-size:13px;">No settled bills' + (month ? ' in ' + esc(monName(month)) : '') + ' yet.</div>';
+      return `<table class="rc-tbl"><thead><tr><th>Cheque Date</th><th>Cheque No</th><th>Party</th><th>Bills</th><th class="n">Amount</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td>${dmy(r.date)}</td><td><b>${esc(r.no)}</b></td><td>${esc(r.party)}</td>
+          <td style="white-space:normal;color:#475569;">${r.bills.length} · ${r.bills.map((b) => esc(b.bill_no || dmy(b.bill_date))).join(', ')}</td>
+          <td class="n"><b>${amt(r.bills.reduce((x, b) => x + b.amount, 0))}</b></td></tr>`).join('')}
+        <tr class="grand"><td>Total</td><td>${new Set(rows.map((r) => r.no)).size} cheques</td><td></td><td>${rows.reduce((a, r) => a + r.bills.length, 0)} bills</td><td class="n">${amt(total)}</td></tr>
+        </tbody></table>`;
+    };
+    H.openModal({
+      id: 'rc-sr', width: 900, title: 'Settlement Report', subtitle: _branch + ' — bills paid, cheque by cheque',
+      bodyHTML: `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+          <select id="rcsr-month" style="${H.CONTROL}max-width:200px;"><option value="">All months</option>${months.map((m) => `<option value="${m}">${monName(m)}</option>`).join('')}</select>
+          <span style="font-size:11.5px;color:#64748b;">by the month of the cheque</span></div>
+        <div id="rcsr-body" style="border:1px solid #e2e8f0;border-radius:10px;overflow:auto;max-height:60vh;">${table()}</div>`,
+      confirmText: 'Download Excel',
+      onOpen: () => document.getElementById('rcsr-month').addEventListener('change', (e) => { month = e.target.value; document.getElementById('rcsr-body').innerHTML = table(); }),
+      onConfirm: async () => {
+        const XLSX = await Utils.loadXlsx();
+        if (!XLSX) throw new Error('Could not load the Excel library');
+        const rows = settlements(month);
+        const aoa = [[`Settlement Report — ${_branch}${month ? ' — ' + monName(month) : ''}`], [], ['Cheque Date', 'Cheque No', 'Party Name', 'Bill Date', 'Bill No', 'Amount']];
+        for (const r of rows) {
+          for (const b of r.bills) aoa.push([dmy(r.date), r.no, r.party, dmy(b.bill_date), b.bill_no, b.amount]);
+          aoa.push(['', `Cheque ${r.no} — total`, r.party, '', '', Math.round(r.bills.reduce((x, b) => x + b.amount, 0) * 100) / 100]);
+        }
+        aoa.push(['Grand Total', '', '', '', '', Math.round(rows.reduce((a, r) => a + r.bills.reduce((x, b) => x + b.amount, 0), 0) * 100) / 100]);
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = [{ wch: 12 }, { wch: 22 }, { wch: 36 }, { wch: 12 }, { wch: 14 }, { wch: 14 }];
+        const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Settlement Report');
+        XLSX.writeFile(wb, `Settlement Report ${_branch}${month ? ' ' + month : ''}.xlsx`);
+        // The report stays open — the button is ready for another month.
+        ['rc-sr-ok', 'rc-sr-ok-top'].forEach((id) => { const b = document.getElementById(id); if (b) { b.disabled = false; b.textContent = 'Download Excel'; } });
+      },
+    });
+  }
+
   async function downloadXlsx() {
     const XLSX = await Utils.loadXlsx();
     if (!XLSX) return H.fail(new Error('Could not load the Excel library'));
@@ -260,7 +321,7 @@ window.Pages['retail-creditors'] = (() => {
     const parties = [...new Set(list.map((b) => b.party))].sort((a, b) => a.localeCompare(b));
     for (const p of parties) {
       const bills = list.filter((b) => b.party === p);
-      for (const b of bills) aoa.push([b.party, dmy(b.bill_date), b.bill_no, b.amount, b.total_days, b.overdue_days || '', b.status === 'Settled' ? 'Settled' : b.overdue_days ? 'Overdue' : 'Due', b.cheque_no, dmy(b.cheque_date)]);
+      for (const b of bills) aoa.push([b.party, dmy(b.bill_date), b.bill_no, b.amount, b.total_days, b.overdue_days || '', b.status === 'Settled' ? 'Settled' : b.overdue_days ? 'Overdue' : 'Due', b.cheque_no, dmy(b.cheque_date || b.sign_date)]);
       aoa.push([`${p} — total`, '', '', Math.round(bills.reduce((a, b) => a + b.amount, 0) * 100) / 100]);
     }
     aoa.push(['Grand Total', '', '', Math.round(list.reduce((a, b) => a + b.amount, 0) * 100) / 100]);
@@ -278,6 +339,7 @@ window.Pages['retail-creditors'] = (() => {
     }));
     $('rc-up')?.addEventListener('click', uploadForm);
     $('rc-add')?.addEventListener('click', addForm);
+    $('rc-setrep')?.addEventListener('click', settlementReport);
     $('rc-status')?.addEventListener('change', (e) => { _status = e.target.value; render(); });
     $('rc-month')?.addEventListener('change', (e) => { _month = e.target.value; render(); });
     let t;

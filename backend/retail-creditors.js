@@ -35,6 +35,9 @@ const RC_SCHEMA = [
      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
      KEY idx_rcb_branch (branch, bill_date)
    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  // The cheque signing date the shop plans to pay on (asked at upload, 30 Nov
+  // 2026) — an open bill's Total Days / Overdue count to it, as on their sheet.
+  `ALTER TABLE retail_creditor_bills ADD COLUMN IF NOT EXISTS sign_date DATE DEFAULT NULL`,
 ];
 
 const DUE_DAYS = 60;   // "60 days se compare … more than 60 is overdue"
@@ -196,13 +199,13 @@ function mountRetailCreditors(app, ctx) {
     const today = istToday();
     const rows = await q('SELECT * FROM retail_creditor_bills WHERE branch = $1 ORDER BY party, bill_date, id', [branch]);
     const bills = rows.map((r) => {
-      const bd = dOut(r.bill_date), cd = dOut(r.cheque_date);
+      const bd = dOut(r.bill_date), cd = dOut(r.cheque_date), sd = dOut(r.sign_date);
       const settled = r.status === 'Settled';
-      // Open: days till today. Settled: days till the cheque was signed.
-      const total = days(bd, settled && cd ? cd : today);
+      // Open: days till the planned cheque signing date (else today). Settled: till the cheque was signed.
+      const total = days(bd, settled && cd ? cd : (sd || today));
       return { id: r.id, party: r.party, bill_date: bd, bill_no: r.bill_no, amount: Number(r.amount), status: r.status,
         total_days: total, overdue_days: total > DUE_DAYS ? total - DUE_DAYS : 0,
-        cheque_no: r.cheque_no || '', cheque_date: cd, settled_by: r.settled_by || '', file_name: r.file_name || '' };
+        cheque_no: r.cheque_no || '', cheque_date: cd, sign_date: sd, settled_by: r.settled_by || '', file_name: r.file_name || '' };
     });
     return { branch, today, dueDays: DUE_DAYS, bills };
   }));
@@ -219,6 +222,7 @@ function mountRetailCreditors(app, ctx) {
     const branch = await branchIn(req.body?.branch);
     const p = parseSheet(req.body?.sheet);
     const file = str(req.body?.file_name);
+    const signDate = dateIn(req.body?.sign_date) || bad('Pick the cheque signing date');
     const have = await q('SELECT id, party, bill_date, bill_no, amount, status FROM retail_creditor_bills WHERE branch = $1', [branch]);
     const key = (party, date, no, amt) => [party.toLowerCase().replace(/\s+/g, ' '), date, String(no).toLowerCase(), round2(amt).toFixed(2)].join('|');
     const seen = new Set(have.map((r) => key(r.party, dOut(r.bill_date), r.bill_no, Number(r.amount))));
@@ -242,11 +246,13 @@ function mountRetailCreditors(app, ctx) {
                  VALUES ($1,$2,$3,$4,$5,$6,$7,'Settled',$8,$9,$10,NOW())`,
           [branch, b.party, b.date, b.no, b.amount, file, req.rc.by, b.chequeNo, b.chequeDate || b.date, req.rc.by]);
       } else {
-        await q('INSERT INTO retail_creditor_bills (branch, party, bill_date, bill_no, amount, file_name, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-          [branch, b.party, b.date, b.no, b.amount, file, req.rc.by]);
+        await q('INSERT INTO retail_creditor_bills (branch, party, bill_date, bill_no, amount, file_name, uploaded_by, sign_date) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+          [branch, b.party, b.date, b.no, b.amount, file, req.rc.by, signDate]);
       }
       added++;
     }
+    // One signing date for the shop's whole outstanding list, as their sheet has it.
+    await q("UPDATE retail_creditor_bills SET sign_date=$1 WHERE branch=$2 AND status='Open'", [signDate, branch]);
     return { ok: true, added, duplicates: dup, settled, skipped: p.skipped };
   }));
 
@@ -262,8 +268,8 @@ function mountRetailCreditors(app, ctx) {
     const dup = await q('SELECT id FROM retail_creditor_bills WHERE branch=$1 AND LOWER(party)=LOWER($2) AND bill_date=$3 AND bill_no=$4 AND amount=$5 LIMIT 1',
       [branch, party, date, no, round2(amount)]);
     if (dup.length) bad('This bill is already in the list');
-    await q('INSERT INTO retail_creditor_bills (branch, party, bill_date, bill_no, amount, file_name, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-      [branch, party, date, no, round2(amount), 'Added by hand', req.rc.by]);
+    await q('INSERT INTO retail_creditor_bills (branch, party, bill_date, bill_no, amount, file_name, uploaded_by, sign_date) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [branch, party, date, no, round2(amount), 'Added by hand', req.rc.by, dateIn(b.sign_date) || null]);
     return { ok: true };
   }));
 
@@ -293,8 +299,8 @@ function mountRetailCreditors(app, ctx) {
     const date = dateIn(b.bill_date) || bad('Bill date is not valid');
     const amount = money(b.amount);
     if (amount == null) bad('Amount is not valid');
-    await q('UPDATE retail_creditor_bills SET party=$1, bill_date=$2, bill_no=$3, amount=$4 WHERE id=$5',
-      [str(b.party) || bad('Party is required'), date, str(b.bill_no, 64), round2(amount), Number(req.params.id)]);
+    await q('UPDATE retail_creditor_bills SET party=$1, bill_date=$2, bill_no=$3, amount=$4, sign_date=$5 WHERE id=$6',
+      [str(b.party) || bad('Party is required'), date, str(b.bill_no, 64), round2(amount), dateIn(b.sign_date) || null, Number(req.params.id)]);
     return { ok: true };
   }));
   app.delete('/api/retail-creditors/bills/:id', requireAuth, route('admin', async (req) => {
