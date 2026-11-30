@@ -558,7 +558,10 @@ window.Pages['po-creation'] = (() => {
     const sugg = _vendorSuggestions(val);
     hint.hidden = false;
     hint.innerHTML = '<b>Not in Vendor Details</b> — the PO will print without an address.'
-      + (sugg.length ? ' Did you mean: ' + sugg.map(v => '<button type="button" class="poc-party-sugg" data-v="' + esc(v) + '">' + esc(v) + '</button>').join(' ') : ' Add this vendor to Vendor Details first, or pick a listed name.');
+      + (sugg.length ? ' Did you mean: ' + sugg.map(v => '<button type="button" class="poc-party-sugg" data-v="' + esc(v) + '">' + esc(v) + '</button>').join(' ') : ' Pick a listed name, or add it:')
+      // A PR's vendor missing from the PO list — fill its details into the
+      // vendor master right here, then this PO prints the address.
+      + ' <button type="button" class="poc-party-add" style="background:#2563eb;color:#fff;border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;">Add "' + esc(val) + '" to Vendor Details</button>';
   }
 
   /* ── Party (customer/vendor) typeahead — plain text input + filtered list,
@@ -599,6 +602,17 @@ window.Pages['po-creation'] = (() => {
       _paintPartyHint();
     });
     document.getElementById('poc-party-hint')?.addEventListener('click', (e) => {
+      if (e.target.closest('.poc-party-add')) {
+        window.VendorDetails.open(input.value, {
+          onSaved: (saved) => {
+            if (!_vendors.some(v => _vendorKey(v) === _vendorKey(saved))) _vendors.push(saved);
+            // The PO sends the PR's spelling; the server maps it to this row.
+            if (!input.readOnly) input.value = saved;
+            _paintPartyHint();
+          },
+        });
+        return;
+      }
       const b = e.target.closest('.poc-party-sugg');
       if (!b) return;
       input.value = b.dataset.v;

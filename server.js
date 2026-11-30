@@ -8662,6 +8662,70 @@ async function _prPartyMatchesPo(prParty, poParty) {
   }
 }
 
+// ── Vendor Details editing from PR / PO Creation ────────────────────────────
+// "PR bnate time new vendor add krne ka option do, and if any vendor is in the
+// PR and not in the PO list then user can update the detail in the Vendor
+// master". The vendor master both forms read is the PO sheet's
+// 'Vendor Details' tab: A Name, B Email, C Address, D Contact, E Contact
+// Person. Columns I onward on the same tab hold unrelated lists (company
+// details, departments), so writes touch A:E of one row only — never an
+// append, which would treat I:N as part of the table.
+const VENDOR_DETAILS_FIELDS = ['name', 'email', 'address', 'contact', 'person'];
+async function _readVendorDetailsRows() {
+  const { google } = require('googleapis');
+  const sheets = google.sheets({ version: 'v4', auth: getGoogleAuth() });
+  const r = await sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'Vendor Details'!A2:E`, valueRenderOption: 'FORMATTED_VALUE' });
+  return { sheets, rows: (r.data.values || []).map((v, i) => ({ row: i + 2, name: v[0] || '', email: v[1] || '', address: v[2] || '', contact: v[3] || '', person: v[4] || '' })) };
+}
+function _findVendorRow(rows, name) {
+  const c = _cleanPartyName(name).toLowerCase(), k = _partyKey(name);
+  if (!c) return null;
+  return rows.find(r => _cleanPartyName(r.name).toLowerCase() === c) || (k && rows.find(r => _partyKey(r.name) === k)) || null;
+}
+
+// GET /api/vendor-details?name=… — that vendor's row, or { found:false }.
+app.get('/api/vendor-details', requireAuth, async (req, res) => {
+  try {
+    if (!getGoogleAuth()) return res.status(500).json({ error: 'Google Sheets is not configured on this server' });
+    const { rows } = await _readVendorDetailsRows();
+    const hit = _findVendorRow(rows, req.query.name);
+    if (!hit) return res.json({ found: false });
+    return res.json({ found: true, ...hit, name: _cleanPartyName(hit.name) });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
+// POST /api/vendor-details — add a vendor, or update the details of the one
+// already listed under that name. The name itself is never renamed: PO
+// templates VLOOKUP it, so a rename would orphan the spelling older PRs carry.
+// Serialised so two adds at once can't both take the same free row.
+app.post('/api/vendor-details', requireAuth, sheetSerialised('vendor-details', async (req, res) => {
+  try {
+    if (!getGoogleAuth()) return res.status(500).json({ error: 'Google Sheets is not configured on this server' });
+    const b = req.body || {};
+    const v = {};
+    for (const f of VENDOR_DETAILS_FIELDS) v[f] = String(b[f] ?? '').replace(/\r\n?/g, '\n').trim().slice(0, f === 'address' ? 1000 : 255);
+    v.name = _cleanPartyName(v.name);
+    if (!v.name) return res.status(400).json({ error: 'Vendor name is required' });
+    if (!v.address) return res.status(400).json({ error: 'Address is required — the PO prints it' });
+    if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email) && v.email !== '--') return res.status(400).json({ error: 'Email looks wrong' });
+    const { sheets, rows } = await _readVendorDetailsRows();
+    const hit = _findVendorRow(rows, v.name);
+    // Last filled row in A (values come back trimmed of trailing blanks).
+    const lastUsed = rows.reduce((m, r) => (r.name || r.email || r.address || r.contact || r.person) ? r.row : m, 1);
+    const row = hit ? hit.row : lastUsed + 1;
+    const name = hit ? hit.name : v.name; // keep the sheet's own spelling
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: PO_CREATION_SHEET_ID,
+      range: `'Vendor Details'!A${row}:E${row}`,
+      valueInputOption: 'RAW',
+      requestBody: { values: [[name, v.email, v.address, v.contact, v.person]] },
+    });
+    _mastersCache.delete('po'); _mastersCache.delete('pr'); _mastersCache.delete('grn');
+    console.log('[vendor-details]', hit ? 'updated' : 'added', JSON.stringify(name), 'row', row, 'by', req.session.user?.email || req.session.user?.name || '?');
+    return res.json({ success: true, added: !hit, row, name: _cleanPartyName(name) });
+  } catch (e) { console.error('[vendor-details] save failed:', e.message); return res.status(500).json({ error: e.message }); }
+}));
+
 // GET /api/po-creation/masters — vendor list, ship-to locations (PurchaseOrder
 // only) and the next PO number, all read live off the sheet (no local mirror),
 // plus departments — which no longer come from the sheet's own Vendor Details!

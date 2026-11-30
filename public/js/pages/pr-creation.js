@@ -180,6 +180,7 @@ window.Pages['pr-creation'] = (() => {
       if (!data) return;
       _vendors = data.vendors || [];
       _nextPrNumber = data.nextPrNumber;
+      _paintPartyHint();
       Utils.setDepartments(data.departments || []);
       _mastersLoaded = true;
       const el = document.getElementById('pcr-next-no');
@@ -206,7 +207,12 @@ window.Pages['pr-creation'] = (() => {
   /* ── Party (vendor/customer) typeahead ─────────────────────────────────── */
   function _partyField() {
     return _fieldWrap(PARTY_LABEL[_format], ''
-      + '<input type="text" id="pcr-party" autocomplete="off" placeholder="Type to search…" style="' + _inputStyle + '" />'
+      + '<input type="text" id="pcr-party" autocomplete="off" placeholder="Type to search…" aria-describedby="pcr-party-hint" style="' + _inputStyle + '" />'
+      + '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:6px;font-size:12px;">'
+        + '<button type="button" id="pcr-party-add" style="background:none;border:none;padding:0;color:#2563eb;font-weight:700;font-size:12px;cursor:pointer;">+ Add new vendor</button>'
+        + '<button type="button" id="pcr-party-edit" hidden style="background:none;border:none;padding:0;color:#475569;font-weight:600;font-size:12px;cursor:pointer;text-decoration:underline;">Edit vendor details</button>'
+      + '</div>'
+      + '<div id="pcr-party-hint" role="status" hidden style="margin-top:6px;padding:7px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;line-height:1.5;"></div>'
       + '<div id="pcr-party-dd" style="display:none;position:fixed;z-index:50;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:220px;overflow-y:auto;"></div>', '', 'pcr-wide');
   }
 
@@ -230,8 +236,58 @@ window.Pages['pr-creation'] = (() => {
       if (!opt) return;
       input.value = opt.dataset.v;
       dd.style.display = 'none';
+      _paintPartyHint();
+    });
+    input.addEventListener('blur', () => {
+      // A typed name that is in Vendor Details takes its exact spelling.
+      const hit = _matchVendor(input.value);
+      if (hit) input.value = hit;
+      _paintPartyHint();
+    });
+    const openVendor = (name) => window.VendorDetails.open(name, {
+      onSaved: (saved) => {
+        if (!_vendors.some(v => _vendorKey(v) === _vendorKey(saved))) _vendors.push(saved);
+        input.value = saved;
+        _paintPartyHint();
+      },
+    });
+    document.getElementById('pcr-party-add')?.addEventListener('click', () => openVendor(_matchVendor(input.value) ? '' : input.value));
+    document.getElementById('pcr-party-edit')?.addEventListener('click', () => openVendor(input.value));
+    document.getElementById('pcr-party-hint')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-vd]');
+      if (!b) return;
+      if (b.dataset.vd === 'add') openVendor(input.value);
+      else { input.value = b.dataset.vd; _paintPartyHint(); }
     });
     document.addEventListener('click', (e) => { if (e.target !== input) dd.style.display = 'none'; }, { signal: window.Router.pageSignal() });
+  }
+
+  // Party ↔ Vendor Details (the PO sheet's vendor master). A party typed in
+  // that isn't listed gets a hint with an "Add to Vendor Details" button, so
+  // the PO raised from this PR prints the vendor's address. Same keys as
+  // po-creation.js _vendorKey / server.js _partyKey.
+  const _vendorClean = (s) => String(s || '').replace(/[\s ​]+/g, ' ').trim().toLowerCase();
+  const _vendorKey = (s) => _vendorClean(s).replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+  function _matchVendor(name) {
+    const c = _vendorClean(name), k = _vendorKey(name);
+    if (!c) return '';
+    return _vendors.find(v => _vendorClean(v) === c) || (k && _vendors.find(v => _vendorKey(v) === k)) || '';
+  }
+  function _paintPartyHint() {
+    const input = document.getElementById('pcr-party');
+    const hint = document.getElementById('pcr-party-hint');
+    const edit = document.getElementById('pcr-party-edit');
+    if (!input || !hint) return;
+    const val = input.value.trim();
+    const hit = val && _matchVendor(val);
+    if (edit) edit.hidden = !hit;
+    if (!val || !_vendors.length || hit) { hint.innerHTML = ''; hint.hidden = true; return; }
+    const k = _vendorKey(val);
+    const sugg = k.length < 3 ? [] : _vendors.filter(v => { const vk = _vendorKey(v); return vk.includes(k) || (k.includes(vk) && vk.length >= 5); }).slice(0, 3);
+    hint.hidden = false;
+    hint.innerHTML = '<b>"' + esc(val) + '" is not in Vendor Details</b> — its PO would print without an address. '
+      + '<button type="button" data-vd="add" style="background:#2563eb;color:#fff;border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;">Add to Vendor Details</button>'
+      + (sugg.length ? '<div style="margin-top:4px;">Or did you mean: ' + sugg.map(v => '<button type="button" data-vd="' + esc(v) + '" style="background:#fff;border:1px solid #fcd34d;border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer;margin:2px 2px 0 0;">' + esc(v) + '</button>').join('') + '</div>' : '');
   }
 
   /* ── "Add new item" modal — for when the picker below comes up empty.
@@ -550,6 +606,10 @@ window.Pages['pr-creation'] = (() => {
     if (!body.requestedBy) { Utils.showToast('Requested By is required', 'error'); return; }
     if (!party) { Utils.showToast(PARTY_LABEL[_format] + ' is required', 'error'); return; }
     if (!body.items.length) { Utils.showToast('Add at least one item', 'error'); return; }
+    if (_vendors.length && !_matchVendor(party)) {
+      const ok = await Utils.showConfirm('"' + party + '" is not in Vendor Details, so the PO raised from this PR will print without the vendor\'s address. Use "Add to Vendor Details" under the vendor box first, or create the PR anyway?', { title: 'Vendor not in Vendor Details', confirmText: 'Create anyway' });
+      if (!ok) { _paintPartyHint(); document.getElementById('pcr-party')?.focus(); return; }
+    }
 
     const btn = document.getElementById('pcr-submit-btn');
     btn.disabled = true; btn.textContent = 'Creating…';
@@ -621,6 +681,7 @@ window.Pages['pr-creation'] = (() => {
     _prefill = null;
     const setVal = (id, v) => { const el = document.getElementById(id); if (el && v != null && v !== '') el.value = v; };
     setVal('pcr-party', p.party);
+    _paintPartyHint();
     Object.entries(p.header || {}).forEach(([k, v]) => setVal('pcr-' + k, v));
     if (p.department) {
       const sel = document.getElementById('pcr-department');
