@@ -27,7 +27,7 @@ window.Pages['hr-hiring'] = (() => {
     Selected: 'success', 'Not Selected': 'danger', 'Offer Pending Approval': 'warning', 'Offer Revision': 'purple',
     'Offer Approved': 'info', 'Offer Sent': 'info', 'Candidate Asked Changes': 'warning', 'Offer Declined': 'danger',
     'Offer Accepted': 'success', Joined: 'success', Onboarded: 'success', Dropped: 'neutral',
-    'Notice Received': 'warning', 'Dues Clearance': 'warning', 'Leave Contract Pending': 'info', Completed: 'success', Withdrawn: 'neutral',
+    'Notice Received': 'warning', 'Dues Clearance': 'warning', 'Dues Approval': 'purple', 'Leave Contract Pending': 'info', Completed: 'success', Withdrawn: 'neutral',
   };
   const pill = (s) => (s ? H.pill(s, VARIANT[s] || 'neutral') : '—');
   const docHref = (kind, id, n) => `/api/hiring/${kind}/${encodeURIComponent(id)}/documents/${n}`;
@@ -48,7 +48,7 @@ window.Pages['hr-hiring'] = (() => {
   const candNeeds = (c) => c.can.screen || c.can.result || c.can.offer || c.can.offerDecide || c.can.sendOffer
     || c.can.changesDecide || c.can.joined || (c.can.checklist && c.status === 'Joined')
     || (c.can.schedule && c.status === 'Shortlisted');
-  const exitNeeds = (x) => x.can.confirm || x.can.myDue || x.can.complete || x.can.settle;
+  const exitNeeds = (x) => x.can.confirm || x.can.myDue || x.can.approveDues || x.can.complete || x.can.settle;
 
   /* ── Load ─────────────────────────────────────────────────────────── */
 
@@ -151,7 +151,7 @@ window.Pages['hr-hiring'] = (() => {
     if (k.checklist) return 'Joining-day Checklist';
     return 'Open';
   }
-  const exitAction = (x) => (x.can.confirm ? 'Confirm Last Day' : x.can.myDue ? 'Clear My Dues' : x.can.complete ? 'Upload Signed Contract' : x.can.settle ? 'Final Settlement' : 'Open');
+  const exitAction = (x) => (x.can.confirm ? 'Confirm Last Day' : x.can.myDue ? 'Confirm My Dues' : x.can.approveDues ? 'Approve Dues' : x.can.complete ? 'Upload Signed Contract' : x.can.settle ? 'Final Settlement' : 'Open');
 
   function actionTab() {
     const rows = [
@@ -179,7 +179,7 @@ window.Pages['hr-hiring'] = (() => {
     return `${H.stats(tiles)}
       ${H.table(['Type', 'No.', { label: 'Details', m: 'title' }, 'Status', { label: '', m: 'actions' }], rows.map((x) => x.row),
         { empty: 'Nothing is waiting on you', cards: true })}
-      <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">HR: ${esc(D.people.hr.join(', ') || 'Admins')} · Approving management: ${esc(D.people.mgmt.join(', ') || '—')} · Final dues: ${esc(D.people.dues.join(', ') || '—')} · Inquiry mailbox: ${esc(D.people.inquiry)}</div>`;
+      <div style="font-size:11.5px;color:#94a3b8;margin-top:8px;">HR: ${esc(D.people.hr.join(', ') || 'Admins')} · Approving management: ${esc(D.people.mgmt.join(', ') || '—')} · Final dues: ${esc(D.people.dues.join(', ') || '—')} · Dues approval: ${esc((D.people.duesApprover || []).join(', ') || '—')} · Inquiry mailbox: ${esc(D.people.inquiry)}</div>`;
   }
 
   /* ── Job requests ─────────────────────────────────────────────────── */
@@ -274,7 +274,7 @@ window.Pages['hr-hiring'] = (() => {
     });
     const dues = (x) => (x.dues.length ? `${x.dues.filter((d) => d.status === 'cleared').length} / ${x.dues.length}` : '—');
     return `
-      ${flow(['Notice', 'Last working day', 'Final dues (Accounts + manager)', 'Leave contract signed', 'Assets · F&F · email password', 'Completed → Exit Folder'])}
+      ${flow(['Notice', 'Last working day', 'Final dues (Accounts + manager)', 'Dues approval', 'Leave contract signed', 'Assets · F&F · email password', 'Completed → Exit Folder'])}
       <div class="hh-filt" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
         ${search('Search employee, department…')}
         <select id="hh-exit-status" style="${H.CONTROL}max-width:180px;">
@@ -423,7 +423,11 @@ window.Pages['hr-hiring'] = (() => {
         ${H.grid(H.textarea('ra-note', 'Note for the agencies (optional)', '', { rows: 2 }))}
         <label style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin-top:8px;"><input type="checkbox" id="ra-sal" checked/> Show the salary bracket to agencies</label>
         <div style="font-size:11.5px;color:#64748b;margin-top:6px;">Each agency gets its own mail with the JD and a link to upload CVs. Replies go to ${esc(D.people.inquiry)}.</div>
-        <div class="hh-btns"><button class="btn-primary btn-sm" id="ra-send">Send to Agencies</button></div>`
+        <div class="hh-btns"><button class="btn-primary btn-sm" id="ra-send">Send to Agencies</button></div>
+        ${r.links ? `<div style="border-top:1px solid #e2e8f0;margin-top:12px;padding-top:10px;">
+          <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:4px;">Or copy an agency's CV upload link into your own mail</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">${active.filter((a) => r.links[a.id]).map((a) => `<button type="button" class="btn-secondary btn-sm" data-cvlink="${esc(a.id)}">📋 ${esc(a.name)}</button>`).join('')}</div>
+          <div style="font-size:11.5px;color:#64748b;margin-top:4px;">Each link is that agency's own — CVs sent through it show under the agency's name.</div></div>` : ''}`
         : `<div style="font-size:12.5px;color:#92400e;">No agencies yet — add them on the <b>Agencies</b> tab first.</div>`}
       </div>`;
     }
@@ -444,6 +448,10 @@ window.Pages['hr-hiring'] = (() => {
         ${r.docs.length ? sub('Job Description') + docList('requests', r.id, r.docs) : ''}
         ${r.agencies.length ? sub('Sent to Agencies') + `<div style="font-size:12.5px;">${r.agencies.map((a) => `${esc(a.name)} <span style="color:#94a3b8;font-size:11px;">${H.fmtDate(a.at)} · ${esc(a.by || '')}</span>`).join('<br>')}</div>` : ''}
         ${sub(`Candidates (${cands.length})`)}
+        ${D.me.staff && cands.some((x) => x.status === 'Shortlisted') ? `<div class="hh-act" style="margin-bottom:10px;"><h3>Shortlisted CVs → management</h3>
+          <div style="font-size:12.5px;color:#334155;margin-bottom:6px;">Mail the ${cands.filter((x) => x.status === 'Shortlisted').length} shortlisted CV(s) to ${esc(D.people.mgmt.join(', ') || 'management')} to decide whom to interview. Then fix the time with the agency and schedule it from each candidate.</div>
+          ${H.grid(H.textarea('rs-note', 'Note (optional)', '', { rows: 2 }))}
+          <div class="hh-btns"><button class="btn-primary btn-sm" id="rs-mail">Send Shortlist to Management</button></div></div>` : ''}
         ${cands.length ? H.table(['ID', 'Name', 'Source', 'Status', ''], cands.map((x) => [
           esc(x.id), esc(x.name), esc(x.source), pill(x.status), viewBtn('cand', x.id, candAction(x), candNeeds(x))])) : '<div style="font-size:12px;color:#94a3b8;">No CVs yet</div>'}
         <div class="hh-btns">
@@ -466,6 +474,15 @@ window.Pages['hr-hiring'] = (() => {
           await after('hh-rv', `Sent to ${out.sent.join(', ')}${out.failed.length ? ' · failed: ' + out.failed.join(', ') : ''}`);
         }));
         $('rv-addcv')?.addEventListener('click', () => cvForm(r.id));
+        document.querySelectorAll('[data-cvlink]').forEach((b) => b.addEventListener('click', async () => {
+          const url = r.links[b.getAttribute('data-cvlink')];
+          try { await navigator.clipboard.writeText(url); H.toast('Link copied — paste it into your mail'); }
+          catch { await promptText('Copy this link', 'CV upload link', false, url); }
+        }));
+        $('rs-mail')?.addEventListener('click', (e) => busy(e.target, async () => {
+          const out = await H.post(`${base}/shortlist-mail`, { note: H.val('rs-note').trim() });
+          await after('hh-rv', `${out.count} shortlisted CV(s) mailed to management`);
+        }));
         $('rv-edit')?.addEventListener('click', () => { H.closeModal('hh-rv'); requestForm(r); });
         $('rv-status')?.addEventListener('change', async (e) => {
           const status = e.target.value;
@@ -608,7 +625,9 @@ window.Pages['hr-hiring'] = (() => {
       return `<div class="hh-act"><h3>Waiting for the candidate's answer</h3>
         <div style="font-size:12.5px;color:#334155;margin-bottom:8px;">The offer link went to ${esc(c.email)}. If they answered by phone or mail, record it here.</div>
         ${H.grid(H.select('cr-resp', 'Answer', '', [{ value: 'accept', label: 'Accepted' }, { value: 'changes', label: 'Accepted with changes' }, { value: 'decline', label: 'Declined' }], { placeholder: 'Choose…' })
-          + H.textarea('cr-note', 'Their message', '', { rows: 2, span: 1 }))}
+          + H.select('cr-how', 'How', 'online', [{ value: 'online', label: 'Online / by mail' }, { value: 'physical', label: 'Physical copy signed (upload scan)' }])
+          + fileInput('cr-file', 'Signed offer letter scan (needed for a physical copy)', ACCEPT_ANY, { span: 2 })
+          + H.textarea('cr-note', 'Their message', '', { rows: 2, span: 2 }))}
         <div class="hh-btns"><button class="btn-secondary btn-sm" id="cr-save">Record Answer</button></div></div>`;
     }
     if (k.changesDecide) {
@@ -778,7 +797,10 @@ window.Pages['hr-hiring'] = (() => {
     $('cr-save')?.addEventListener('click', (e) => busy(e.target, async () => {
       const response = H.val('cr-resp');
       if (!response) throw new Error('Choose the answer');
-      await H.post(`${base}/response`, { response, note: H.val('cr-note').trim() });
+      const how = H.val('cr-how') || 'online';
+      const documents = await readFiles(document.getElementById('cr-file'), 'Signed offer letter', 1);
+      if (how === 'physical' && response !== 'decline' && !documents.length) throw new Error('Upload the scan of the signed offer letter');
+      await H.post(`${base}/response`, { response, how, documents, note: H.val('cr-note').trim() });
       await done('Answer recorded — inquiry mailbox, HR and management mailed');
     }));
     root.querySelectorAll('[data-changes]').forEach((b) => b.addEventListener('click', (e) => busy(e.target, async () => {
@@ -975,12 +997,20 @@ window.Pages['hr-hiring'] = (() => {
     if (k.clear) {
       const pending = x.dues.filter((d) => d.status === 'pending');
       const mine = pending.find((d) => d.id === D.me.id);
-      return `<div class="hh-act warn"><h3>${mine ? 'Clarify your part of the final dues' : 'Record a clearance (on behalf)'}</h3>
+      return `<div class="hh-act warn"><h3>${mine ? 'Confirm your part of the final dues' : 'Confirm a clearance (on behalf)'}</h3>
         ${H.grid((mine ? '' : H.select('xd-who', 'Cleared by', '', pending.map((d) => ({ value: d.id, label: `${d.name} (${d.role})` })), { placeholder: 'Choose…', span: 2 }))
           + H.select('xd-dir', 'Final dues', '', [{ value: 'payable', label: 'Payable to the employee' }, { value: 'recoverable', label: 'To recover from the employee' }, { value: 'nil', label: 'Nil — nothing due' }], { placeholder: 'Choose…' })
-          + H.field('xd-amt', 'Amount (₹)', '', { type: 'number' })
+          + H.field('xd-amt', 'Amount (₹, if known)', '', { type: 'number' })
           + H.textarea('xd-note', 'Details', '', { rows: 2, placeholder: 'Salary days, advance, loan, notice shortfall, assets…' }))}
-        <div class="hh-btns"><button class="btn-primary btn-sm" id="xd-go">Mark Cleared</button></div></div>`;
+        <div style="font-size:11.5px;color:#64748b;margin-top:6px;">Can be done after the last working day. Once everyone confirms, it goes to ${esc((D.people.duesApprover || []).join(', ') || 'the dues approver')} for approval.</div>
+        <div class="hh-btns"><button class="btn-primary btn-sm" id="xd-go">Confirm if cleared</button></div></div>`;
+    }
+    if (k.approveDues) {
+      return `<div class="hh-act warn"><h3>Approve the final dues</h3>
+        <div style="font-size:12.5px;color:#334155;margin-bottom:8px;">Everyone has confirmed — see Final Dues below. Approve to move on to the leave contract, or send back to be checked again.</div>
+        ${H.grid(H.textarea('xa-note', 'Remarks (required to send back)', '', { rows: 2 }))}
+        <div class="hh-btns"><button class="btn-primary btn-sm" data-dues-ok="approve">Approve Dues</button>
+          <button class="btn-secondary btn-sm" data-dues-ok="back" style="color:#b45309;">Send Back</button></div></div>`;
     }
     if (k.complete) {
       return `<div class="hh-act good"><h3>Dues cleared — final leave contract</h3>
@@ -1010,18 +1040,39 @@ window.Pages['hr-hiring'] = (() => {
           + (fnfDocs.length ? `<div style="font-size:12px;color:#15803d;margin:6px 0 2px;">✓ Uploaded: ${fnfDocs.map((d) => esc(d.name)).join(', ')}</div>` : '')
           + fileInput('xf-docs', fnfDocs.length ? 'Add more settlement documents' : 'Final settlement documents (compulsory)', ACCEPT_ANY, { multiple: true, required: !fnfDocs.length, hint: 'F&F statement, payment proof, no-dues — PDF / image, up to 5 files' }))}
         ${box(3, 'Email ID password changed', `<label style="font-size:13px;display:flex;gap:6px;align-items:center;"><input type="checkbox" id="xf-mail"${st.email_changed ? ' checked' : ''}/> Password of ${esc(x.email || 'their email ID')} has been changed</label>`)}
-        <div style="font-size:11.5px;color:#64748b;">Close Exit needs all three plus the settlement documents. It removes ${esc(x.employee_name)} from the dashboard (Inactive, login off), saves the record in the Exit Folder and mails management that every formality is done.</div>
+        ${box(4, 'Name off the dashboard', `<label style="font-size:13px;display:flex;gap:6px;align-items:center;"><input type="checkbox" id="xf-off"${st.login_off ? ' checked' : ''}/> Remove ${esc(x.employee_name)} from the dashboard — employee Inactive, ERP login off (done on Close)</label>`)}
+        <div style="font-size:11.5px;color:#64748b;">Close Exit needs all four plus the settlement documents. It removes ${esc(x.employee_name)} from the dashboard (Inactive, login off), saves the record in the Exit Folder and mails management that every formality is done.</div>
         <div class="hh-btns"><button class="btn-secondary btn-sm" id="xf-save">Save</button><button class="btn-primary btn-sm" id="xf-close">Close Exit &amp; Notify Management</button></div></div>`;
     }
     return '';
+  }
+
+  // Company-wide farewell mail (30 Nov 2026) — HR reads and edits the text,
+  // then it goes BCC to every active employee.
+  function farewellForm(x, done) {
+    const role = [x.designation, x.department].filter(Boolean).join(', ');
+    const text = `Dear All,\n\nWe would like to inform you that ${x.employee_name}${role ? ` (${role})` : ''} has left the company. Their last working day was ${H.fmtDate(x.last_working_day)}.\n\nWe thank them for their contribution and wish them all the best for the future.\n\nRegards,\nHR – Lallubhai Amichand Ltd.`;
+    H.openModal({
+      id: 'hh-bye', width: 620, title: 'Farewell mail to all employees', subtitle: 'Goes BCC to every active login with an email',
+      bodyHTML: H.grid(H.field('bye-sub', 'Subject', `${x.employee_name} has left the company`, { span: 2 }) + H.textarea('bye-msg', 'Message', text, { rows: 9 })),
+      confirmText: 'Send to All',
+      onConfirm: async () => {
+        const again = !!x.settlement?.farewell_at;
+        if (again && !(await Utils.showConfirm('This mail was already sent once. Send it again to everyone?', { title: 'Send again', confirmText: 'Send again' }))) return;
+        const out = await H.post(`/api/hiring/exits/${encodeURIComponent(x.id)}/farewell`, { subject: H.val('bye-sub').trim(), message: H.val('bye-msg').trim(), again });
+        H.closeModal('hh-bye');
+        H.toast(`Sent to ${out.count} employees`);
+        await done();
+      },
+    });
   }
 
   async function viewExit(id) {
     const x = D.exits.find((e) => e.id === id);
     if (!x) return H.fail(new Error('Exit not found'));
     const dues = x.dues.length ? H.table(['Cleared By', 'Role', 'Status', 'Dues', 'Details'], x.dues.map((d) => [
-      esc(d.name), esc(d.role), d.status === 'cleared' ? H.pill('Cleared', 'success') : H.pill('Pending', 'warning'),
-      d.status === 'cleared' ? (d.direction === 'nil' ? 'Nil' : `${money(d.amount)} ${d.direction === 'payable' ? 'payable' : 'recover'}`) : '—',
+      esc(d.name), esc(d.role), d.status === 'cleared' ? H.pill('Confirmed', 'success') : H.pill('Pending', 'warning'),
+      d.status === 'cleared' ? (d.direction === 'nil' ? 'Nil' : `${d.amount == null ? 'amount to come' : money(d.amount)} ${d.direction === 'payable' ? 'payable' : 'recover'}`) : '—',
       esc([d.note, d.at ? `${d.by || ''} ${H.fmtDate(d.at)}` : ''].filter(Boolean).join(' · ')),
     ])) : '';
     const net = x.dues.reduce((s, d) => s + (d.direction === 'payable' ? Number(d.amount || 0) : d.direction === 'recoverable' ? -Number(d.amount || 0) : 0), 0);
@@ -1044,10 +1095,12 @@ window.Pages['hr-hiring'] = (() => {
           ${H.readout('Company Assets Returned', [x.settlement.assets, x.settlement.assets_note].filter(Boolean).join(' — '))}
           ${H.readout('Full & Final Settlement', ['Done', x.settlement.fnf_amount != null ? money(Math.abs(x.settlement.fnf_amount)) : '', x.settlement.fnf_on ? H.fmtDate(x.settlement.fnf_on) : ''].filter(Boolean).join(' · '))}
           ${H.readout('Email ID Password', x.settlement.email_changed ? 'Changed' : '—')}
+          ${H.readout('Farewell Mail to All', x.settlement.farewell_at ? `Sent ${H.fmtDate(x.settlement.farewell_at)} · ${x.settlement.farewell_count || ''} people · ${esc(x.settlement.farewell_by || '')}` : 'Not sent')}
           ${H.readout('Closed By', [x.settlement.closed_by, x.settlement.closed_at ? H.fmtDate(x.settlement.closed_at) : ''].filter(Boolean).join(' · '))}
         </div>` : ''}
         ${x.docs.length ? sub(x.status === 'Completed' ? 'Exit Folder — Documents' : 'Documents') + docList('exits', x.id, x.docs) : ''}
         <div class="hh-btns">
+          ${x.can.farewell ? `<button class="btn-primary btn-sm" id="xv-bye">✉ Send farewell mail to all${x.settlement?.farewell_at ? ' (again)' : ''}</button>` : ''}
           ${x.can.withdraw ? '<button class="btn-secondary btn-sm" id="xv-wd">Withdraw</button>' : ''}
           ${x.can.del ? '<button class="btn-secondary btn-sm" id="xv-del" style="color:#dc2626;">Delete</button>' : ''}
         </div>
@@ -1065,7 +1118,7 @@ window.Pages['hr-hiring'] = (() => {
           if ($('xd-who')) { body.clearer_id = H.val('xd-who'); if (!body.clearer_id) throw new Error('Choose who cleared'); }
           if (!body.direction) throw new Error('Choose payable, recoverable or nil');
           const out = await H.post(`${base}/dues`, body);
-          await done(out.allClear ? 'All dues cleared — HR mailed for the leave contract' : 'Cleared');
+          await done(out.allClear ? 'All dues confirmed — sent for approval' : 'Confirmed');
         }));
         $('xk-send')?.addEventListener('click', (e) => busy(e.target, async () => {
           const documents = await readFiles($('xk-file'), 'Leave contract', 1);
@@ -1086,6 +1139,7 @@ window.Pages['hr-hiring'] = (() => {
           fnf: (document.querySelector('input[name="xf-fnf"]:checked') || {}).value || 'Process',
           fnf_amount: H.val('xf-amt'), fnf_on: H.val('xf-on'),
           email_changed: !!$('xf-mail')?.checked,
+          login_off: !!$('xf-off')?.checked,
         });
         const fnfHad = (x.docs || []).some((d) => d.kind === 'fnf');
         $('xf-save')?.addEventListener('click', (e) => busy(e.target, async () => {
@@ -1097,11 +1151,20 @@ window.Pages['hr-hiring'] = (() => {
           if (!body.assets) throw new Error('Answer: company assets returned — Yes or No');
           if (body.fnf !== 'Done') throw new Error('Full & final settlement must be Done to close');
           if (!body.email_changed) throw new Error('Tick “email ID password changed” first');
+          if (!body.login_off) throw new Error('Tick “remove from the dashboard” first');
           const documents = await readFiles($('xf-docs'), 'Settlement documents', 5);
           if (!fnfHad && !documents.length) throw new Error('Upload the final settlement documents — they are compulsory');
           const out = await H.post(`${base}/settlement`, { ...body, documents, close: true });
           await done(`Exit completed and saved in the Exit Folder — management notified${out.notes?.length ? ' · ' + out.notes.join(', ') : ''}`);
         }));
+        document.querySelectorAll('[data-dues-ok]').forEach((b) => b.addEventListener('click', (e) => busy(e.target, async () => {
+          const decision = b.getAttribute('data-dues-ok');
+          const note = H.val('xa-note').trim();
+          if (decision === 'back' && !note) throw new Error('Write why the dues are sent back');
+          await H.post(`${base}/dues-approve`, { decision, note });
+          await done(decision === 'back' ? 'Sent back for re-confirmation' : 'Dues approved — HR mailed for the leave contract');
+        })));
+        $('xv-bye')?.addEventListener('click', () => farewellForm(x, () => done('Farewell mail sent to everyone')));
         $('xv-wd')?.addEventListener('click', async () => {
           const note = await promptText(`Withdraw ${x.id}`, 'Reason', false);
           if (note === null) return;
@@ -1175,6 +1238,7 @@ window.Pages['hr-hiring'] = (() => {
         ${picker('hs-hr', 'HR', s.hr, 'Gets every job request, sends JDs to agencies, prepares and sends appointment letters, runs onboarding and exits.')}
         ${picker('hs-mgmt', 'Approving management', s.mgmt, 'Approve the appointment letter (from the mail or here) and get the candidate\'s answer.')}
         ${picker('hs-dues', 'Final dues (exit)', s.dues, 'Clarify an exiting employee\'s final dues, along with their concerned manager.')}
+        ${picker('hs-dapp', 'Final dues approver (exit)', s.duesApprover || [], 'Approves the final dues once Accounts and the manager have confirmed them (Jayesh bhai). Not asked to confirm the dues himself.')}
         ${picker('hs-iv', 'Interviewers', s.interviewers || [], 'Only these people are offered as interviewers on a job request or interview.')}
         <div class="hh-card">
           <h3>Inquiry mailbox</h3>
@@ -1220,12 +1284,12 @@ window.Pages['hr-hiring'] = (() => {
     $('ag-new')?.addEventListener('click', () => agencyForm());
     document.querySelectorAll('[data-ag]').forEach((b) => b.addEventListener('click', () => agencyForm(D.agencies.find((a) => a.id === b.getAttribute('data-ag')))));
 
-    ['hs-hr', 'hs-mgmt', 'hs-dues', 'hs-iv'].forEach((id) => $(`${id}-q`)?.addEventListener('input', (e) => {
+    ['hs-hr', 'hs-mgmt', 'hs-dues', 'hs-dapp', 'hs-iv'].forEach((id) => $(`${id}-q`)?.addEventListener('input', (e) => {
       const n = e.target.value.trim().toLowerCase();
       document.querySelectorAll(`#${id} [data-row]`).forEach((row) => { row.style.display = !n || row.getAttribute('data-row').includes(n) ? 'flex' : 'none'; });
     }));
     $('hs-save')?.addEventListener('click', (e) => busy(e.target, async () => {
-      await H.post('/api/hiring/settings', { hr: picked('hs-hr'), mgmt: picked('hs-mgmt'), dues: picked('hs-dues'), interviewers: picked('hs-iv'), inquiry: H.val('hs-inq').trim() });
+      await H.post('/api/hiring/settings', { hr: picked('hs-hr'), mgmt: picked('hs-mgmt'), dues: picked('hs-dues'), duesApprover: picked('hs-dapp'), interviewers: picked('hs-iv'), inquiry: H.val('hs-inq').trim() });
       H.toast('Settings saved');
       await refresh();
     }));

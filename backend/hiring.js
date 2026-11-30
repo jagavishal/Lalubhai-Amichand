@@ -186,25 +186,32 @@ const C = {
 const C_HIRING = [C.NEW, C.SHORT, C.INTERVIEW];
 const C_ONBOARD = [C.SELECTED, C.OFFER_APPROVAL, C.OFFER_REVISION, C.OFFER_APPROVED, C.OFFER_SENT, C.CAND_CHANGES, C.ACCEPTED, C.JOINED];
 const C_CLOSED = [C.CVREJ, C.NOTSEL, C.DECLINED, C.ONBOARDED, C.DROPPED];
-const X = { NOTICE: 'Notice Received', DUES: 'Dues Clearance', CONTRACT: 'Leave Contract Pending', SETTLE: 'Final Settlement', DONE: 'Completed', WITHDRAWN: 'Withdrawn' };
-const X_OPEN = [X.NOTICE, X.DUES, X.CONTRACT, X.SETTLE];
+// DUES_OK (30 Nov 2026 meeting): once the Accounts person and the manager
+// have confirmed the dues, Jayesh bhai approves them before the leave
+// contract ("Mark Cleared ko 'Confirm if cleared' karo, aur Jayesh bhai ko
+// approval ke liye jana chahiye").
+const X = { NOTICE: 'Notice Received', DUES: 'Dues Clearance', DUES_OK: 'Dues Approval', CONTRACT: 'Leave Contract Pending', SETTLE: 'Final Settlement', DONE: 'Completed', WITHDRAWN: 'Withdrawn' };
+const X_OPEN = [X.NOTICE, X.DUES, X.DUES_OK, X.CONTRACT, X.SETTLE];
 const EXIT_TYPES = ['Resignation', 'Termination', 'Retirement', 'Contract End', 'Absconding', 'Other'];
 
 /* The onboarding checklist — the handwritten pages, in order. `stage`
    'before' must be done before the date of joining, 'doj' on/after it. */
 const CHECKLIST = [
   { key: 'employee', stage: 'before', label: 'Employee record created in Employee Master' },
-  { key: 'login', stage: 'before', label: 'ERP (dashboard) login created' },
+  { key: 'login', stage: 'before', label: 'ERP (dashboard) login created with a generic password' },
   { key: 'laptop', stage: 'before', label: 'Laptop assigned on the dashboard' },
   { key: 'buddy', stage: 'before', label: 'Buddy assigned' },
   { key: 'letter', stage: 'doj', label: 'Signed appointment letter given by email' },
   { key: 'intro_mgmt', stage: 'doj', label: 'Introduction to all management + employees' },
-  { key: 'intro_dash', stage: 'doj', label: 'Introduction to the dashboard (ERP)' },
+  { key: 'intro_dash', stage: 'doj', label: 'Taken to the dashboard (ERP) — shown and explained' },
+  // 30 Nov 2026: after the first login the employee fills their own Aadhaar,
+  // PAN and emergency contact; HR ticks it once the record has them.
+  { key: 'profile', stage: 'doj', label: 'Profile filled — Aadhaar, PAN, emergency contact' },
   { key: 'buddy_month', stage: 'doj', label: 'Buddy for the first month of employment' },
 ];
 
 const TOKEN = { cv: 'hcv:', offer: 'hof:', result: 'hir:', approve: 'hap:' };
-const CFG = { hr: 'hire_hr', mgmt: 'hire_mgmt', dues: 'hire_dues', inquiry: 'hire_inquiry', cc: 'hire_cc', interviewers: 'hire_interviewers' };
+const CFG = { hr: 'hire_hr', mgmt: 'hire_mgmt', dues: 'hire_dues', duesApprover: 'hire_dues_approver', inquiry: 'hire_inquiry', cc: 'hire_cc', interviewers: 'hire_interviewers' };
 // Who can be picked as an interviewer (Archana, 25 Nov 2026: "Management ka hi
 // rakho … Jayesh Udani, Khurshid Alam aur mera naam, baaki sab hata do").
 // Default until Settings saves a list: the Director / Business Manager / Management
@@ -217,6 +224,7 @@ const DEFAULTS = {
   hr: [['archana']],
   mgmt: [['saloni', 'anchan'], ['sajil', 'shah']],
   dues: [['jayesh', 'udani'], ['mahendra', 'shah']],
+  duesApprover: [['jayesh', 'udani']],
   inquiry: 'inquiry@laltd.in',
 };
 
@@ -483,14 +491,14 @@ function mountHiring(app, ctx) {
   }
 
   async function settings() {
-    const [hr, mgmt, dues, inquiry, cc, iv, users] = await Promise.all([
-      readCfg('hr'), readCfg('mgmt'), readCfg('dues'), readCfg('inquiry'), readCfg('cc'), readCfg('interviewers'), activeUsers()]);
+    const [hr, mgmt, dues, duesApprover, inquiry, cc, iv, users] = await Promise.all([
+      readCfg('hr'), readCfg('mgmt'), readCfg('dues'), readCfg('duesApprover'), readCfg('inquiry'), readCfg('cc'), readCfg('interviewers'), activeUsers()]);
     const live = new Set(users.map((u) => u.id));
     const ids = (list, key) => (Array.isArray(list)
       ? list.map(String).filter((id) => live.has(id))
       : DEFAULTS[key].map((w) => byWords(users, w)).filter(Boolean));
     return {
-      hr: ids(hr, 'hr'), mgmt: ids(mgmt, 'mgmt'), dues: ids(dues, 'dues'),
+      hr: ids(hr, 'hr'), mgmt: ids(mgmt, 'mgmt'), dues: ids(dues, 'dues'), duesApprover: ids(duesApprover, 'duesApprover'),
       inquiry: typeof inquiry === 'string' && EMAIL_RE.test(inquiry) ? inquiry : DEFAULTS.inquiry,
       cc: Array.isArray(cc) ? cc.filter((e) => EMAIL_RE.test(e)) : [],
       set: { hr: Array.isArray(hr), mgmt: Array.isArray(mgmt), dues: Array.isArray(dues) },
@@ -517,6 +525,7 @@ function mountHiring(app, ctx) {
         me.hr = cfg.hr.includes(user.id) || (me.manager && !cfg.hr.length);
         me.mgmt = cfg.mgmt.includes(user.id) || (me.manager && !cfg.mgmt.length);
         me.dues = cfg.dues.includes(user.id);
+        me.duesApprover = cfg.duesApprover.includes(user.id);
         me.staff = me.hr || me.manager;
         me.all = me.staff || me.mgmt;
         // The owner, or anyone holding the Admin role — exit records may be
@@ -621,7 +630,7 @@ function mountHiring(app, ctx) {
     };
   }
 
-  const exitVisible = (x, me) => me.all || me.dues || x.user_id === me.user.id || x.manager_id === me.user.id
+  const exitVisible = (x, me) => me.all || me.dues || me.duesApprover || x.user_id === me.user.id || x.manager_id === me.user.id
     || x.dues.some((d) => d.id === me.user.id);
   function exitRights(x, me) {
     const myDue = x.dues.find((d) => d.id === me.user.id && d.status === 'pending');
@@ -629,6 +638,10 @@ function mountHiring(app, ctx) {
       confirm: me.staff && x.status === X.NOTICE,
       clear: x.status === X.DUES && (!!myDue || me.staff),
       myDue: x.status === X.DUES && !!myDue,
+      // Approver only — HR may not approve on Jayesh bhai's behalf; an Admin
+      // can, so an exit never sticks when he is away.
+      approveDues: x.status === X.DUES_OK && (me.duesApprover || me.admin || (!me.cfg.duesApprover.length && me.manager)),
+      farewell: me.staff && x.status === X.DONE,
       contract: me.staff && x.status === X.CONTRACT,
       complete: me.staff && x.status === X.CONTRACT,
       settle: me.staff && x.status === X.SETTLE,
@@ -758,7 +771,14 @@ function mountHiring(app, ctx) {
       q('SELECT * FROM hire_agencies ORDER BY name'),
     ]);
     const reqMap = new Map(reqRowsAll.map((row) => { const r = reqOut(row); return [r.id, r]; }));
-    const requests = [...reqMap.values()].filter((r) => reqVisible(r, me)).map((r) => ({ ...r, can: reqRights(r, me) }));
+    // HR's own copy of each agency's CV link (30 Nov 2026), to paste into a
+    // mail of their own instead of the ERP's — only for requests still
+    // taking CVs.
+    const liveAgencies = me.staff ? agencyRows.filter((a) => Number(a.active)) : [];
+    const requests = [...reqMap.values()].filter((r) => reqVisible(r, me)).map((r) => ({
+      ...r, can: reqRights(r, me),
+      ...(me.staff && [RS.OPEN, RS.SOURCING].includes(r.status) ? { links: Object.fromEntries(liveAgencies.map((a) => [a.id, cvLink(r.id, a)])) } : {}),
+    }));
     const candidates = candRowsAll.map(candOut).filter((c) => candVisible(c, reqMap.get(c.request_id), me))
       .map((c) => { const r = reqMap.get(c.request_id); return { ...c, position: r?.position || '', can: candRights(c, r, me) }; });
     const exits = exitRowsAll.map(exitOut).filter((x) => exitVisible(x, me)).map((x) => ({ ...x, can: exitRights(x, me) }));
@@ -769,7 +789,7 @@ function mountHiring(app, ctx) {
     }
     const users = me.cfg.users.map((u) => ({ id: u.id, name: u.name, department: u.department || '', email: me.staff ? u.email || '' : undefined }));
     const out = {
-      me: { id: me.user.id, name: me.user.name, manager: me.manager, hr: me.hr, mgmt: me.mgmt, dues: me.dues, staff: me.staff, all: me.all },
+      me: { id: me.user.id, name: me.user.name, manager: me.manager, hr: me.hr, mgmt: me.mgmt, dues: me.dues, duesApprover: me.duesApprover, staff: me.staff, all: me.all },
       requests, candidates, exits, users,
       agencies: agencyRows.filter((a) => me.staff || Number(a.active)).map((a) => ({
         id: a.id, name: a.name, contact_person: a.contact_person || '', active: !!Number(a.active),
@@ -780,6 +800,7 @@ function mountHiring(app, ctx) {
         hr: me.cfg.hr.map((id) => userName(me.cfg.users, id)).filter(Boolean),
         mgmt: me.cfg.mgmt.map((id) => userName(me.cfg.users, id)).filter(Boolean),
         dues: me.cfg.dues.map((id) => userName(me.cfg.users, id)).filter(Boolean),
+        duesApprover: me.cfg.duesApprover.map((id) => userName(me.cfg.users, id)).filter(Boolean),
         inquiry: me.cfg.inquiry,
       },
       today: istToday(),
@@ -796,7 +817,7 @@ function mountHiring(app, ctx) {
         .map((e) => ({ id: e.id, user_id: e.user_id || null, name: e.name, email: e.email || '', designation: e.designation || '', department: e.department || '', branch: e.branch || '', reporting_to: e.reporting_to || '' }));
     }
     if (me.manager) {
-      out.settings = { hr: me.cfg.hr, mgmt: me.cfg.mgmt, dues: me.cfg.dues, inquiry: me.cfg.inquiry, cc: me.cfg.cc, set: me.cfg.set, interviewers: me.cfg.interviewers };
+      out.settings = { hr: me.cfg.hr, mgmt: me.cfg.mgmt, dues: me.cfg.dues, duesApprover: me.cfg.duesApprover, inquiry: me.cfg.inquiry, cc: me.cfg.cc, set: me.cfg.set, interviewers: me.cfg.interviewers };
     }
     return out;
   }));
@@ -992,10 +1013,12 @@ function mountHiring(app, ctx) {
       const cfg = await settings();
       const { c } = await loadCand(id);
       const to = await emails([r.requested_by_id], cfg.users);
-      const cc = await emails(cfg.hr, cfg.users);
+      // An agency's upload is also told to the inquiry mailbox (30 Nov 2026),
+      // so HR sees "<agency> has submitted a CV" where they talk to agencies.
+      const cc = [...await emails(cfg.hr, cfg.users), ...(agencyId ? [cfg.inquiry] : [])];
       await send({
         to: (to.length ? to : cc).join(','), cc: to.length ? cc.join(',') : '',
-        subject: `New CV for ${r.position}: ${c.name} (${source})`,
+        subject: agencyId ? `${source} has submitted a CV: ${c.name} for ${r.position}` : `New CV for ${r.position}: ${c.name} (${source})`,
         attachments: await attachmentsFor(id, ns),
         html: mailHtml({
           heading: 'New CV for Your Job Request',
@@ -1058,6 +1081,44 @@ function mountHiring(app, ctx) {
       });
     }
     return { ok: true };
+  }));
+
+  /* Shortlisted CVs → management (30 Nov 2026): HR sends the shortlisted
+     list of a request, CVs attached; management decides whom to interview.
+     The interview time is then fixed with the agency by mail and put on
+     the Scheduler from each candidate as before. */
+  app.post('/api/hiring/requests/:id/shortlist-mail', requireAuth, route('hr', async (req) => {
+    const me = req.hire;
+    const { r } = await loadReq(req.params.id, me);
+    const ids = Array.isArray(req.body?.candidate_ids) ? req.body.candidate_ids.map(String) : null;
+    const list = (await q('SELECT * FROM hire_candidates WHERE request_id = $1 AND status = $2 ORDER BY created_at', [r.id, C.SHORT]))
+      .map(candOut).filter((c) => !ids || ids.includes(c.id));
+    if (!list.length) bad('No shortlisted CVs on this request');
+    const to = await emails(me.cfg.mgmt, me.cfg.users);
+    if (!to.length) bad('No approving management is set — pick them in Settings');
+    const cc = await emails([...me.cfg.hr, r.requested_by_id], me.cfg.users);
+    const files = [];
+    for (const c of list) {
+      const cv = c.docs.filter((d) => d.kind === 'cv').map((d) => d.n);
+      files.push(...(await attachmentsFor(c.id, cv)).map((a) => ({ ...a, filename: `${c.name} - ${a.filename}` })));
+    }
+    let total = 0;
+    const attachments = files.filter((a) => { try { total += fs.statSync(a.path).size; } catch { return false; } return total <= MAIL_ATTACH_MAX; });
+    const note = str(req.body?.note, 2000);
+    const ok = await send({
+      to: to.join(','), cc: cc.filter((e) => !to.includes(e)).join(','),
+      subject: `Shortlisted CVs for ${r.position} (${list.length}) — whom to interview?`, attachments,
+      html: mailHtml({ heading: 'Shortlisted CVs', colour: '#7c3aed',
+        lead: `HR has shortlisted <b>${list.length}</b> CV${list.length > 1 ? 's' : ''} for <b>${escHtml(r.position)}</b> (${escHtml(r.id)}). Please tell HR whom to call for an interview — HR fixes the time with the agency and puts it on the calendar.`,
+        extraHtml: `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:13px;">
+          <tr>${['Candidate', 'Experience', 'Current CTC', 'Expected CTC', 'Notice', 'Source'].map((h) => `<th style="text-align:left;padding:6px;background:#f1f5f9;border-bottom:1px solid #e2e8f0;">${h}</th>`).join('')}</tr>
+          ${list.map((c) => `<tr>${[c.name, c.experience, c.current_ctc, c.expected_ctc, c.notice_period, c.source].map((v) => `<td style="padding:6px;border-bottom:1px solid #eef2f7;">${escHtml(v || '—')}</td>`).join('')}</tr>`).join('')}
+        </table>${attachments.length < files.length ? '<p style="color:#92400e;font-size:12px;">Some CVs were too large to attach — open them in the ERP.</p>' : ''}`,
+        rows: [['Note from HR', nl2br(note)]], link: pageLink() }),
+    }, 'shortlist → mgmt');
+    if (!ok) bad('The mail could not be sent — check the SMTP settings');
+    await logStep(r.id, 'Shortlisted CVs Sent to Management', [list.map((c) => c.name).join(', '), note].filter(Boolean).join(' — '), actor(me));
+    return { ok: true, count: list.length };
   }));
 
   /* Interview → a Scheduler meeting (Meet link / invite mails as the
@@ -1351,7 +1412,18 @@ function mountHiring(app, ctx) {
     const me = req.hire;
     const { c, r } = await loadCand(req.params.id, me);
     if (!candRights(c, r, me).record) bad(`It is ${c.status} — there is no offer waiting for an answer`);
-    await recordResponse(c, r, String(req.body?.response || ''), str(req.body?.note, 4000), actor(me), false);
+    // Two ways an offer comes back (30 Nov 2026): accepted online / by mail,
+    // or a physical copy signed and scanned — that scan is kept as the
+    // signed letter.
+    const how = req.body?.how === 'physical' ? 'physical' : 'online';
+    const files = decodeFiles(req.body?.documents, 'Signed offer letter', { only: ['pdf', 'jpg', 'png', 'webp', 'doc', 'docx'] });
+    if (how === 'physical' && String(req.body?.response) !== 'decline' && !files.length) bad('Upload the scan of the signed offer letter');
+    const note = [how === 'physical' ? 'Physical copy signed' : 'Accepted online / by mail', str(req.body?.note, 4000)].filter(Boolean).join(' — ');
+    await recordResponse(c, r, String(req.body?.response || ''), note, actor(me), false);
+    if (files.length) {
+      const ns = await saveDocs(c.id, files, { kind: 'signed', v: c.offer_version, by: me.by });
+      await logStep(c.id, 'Signed Offer Letter Uploaded', how === 'physical' ? 'physical copy, scanned' : '', actor(me), ns);
+    }
     return { ok: true };
   }));
 
@@ -1543,8 +1615,12 @@ function mountHiring(app, ctx) {
     if (x.notice_date && lwd < x.notice_date) bad('The last working day is before the notice date');
     const mgr = b.manager_id ? me.cfg.users.find((u) => u.id === String(b.manager_id)) : null;
     if (b.manager_id && !mgr) bad('Pick the concerned manager from the list');
+    // The dues approver (Jayesh bhai) approves the confirmed dues afterwards,
+    // so he is not also asked to confirm them — unless he is the only one
+    // set for final dues.
+    const accounts = me.cfg.dues.filter((id) => !me.cfg.duesApprover.includes(id));
     const clearers = [
-      ...me.cfg.dues.map((id) => ({ id, role: 'Accounts / Final dues' })),
+      ...(accounts.length ? accounts : me.cfg.dues).map((id) => ({ id, role: 'Accounts / Final dues' })),
       ...(mgr ? [{ id: mgr.id, role: 'Concerned management' }] : []),
     ].filter((d, i, a) => a.findIndex((y) => y.id === d.id) === i)
       .map((d) => ({ ...d, name: userName(me.cfg.users, d.id), status: 'pending', amount: null, direction: '', note: '', at: null }));
@@ -1560,7 +1636,7 @@ function mountHiring(app, ctx) {
         to: ppl.map((p) => p.email).join(','), cc: emp.join(','),
         subject: `Final dues to clear: ${x.employee_name} — last day ${fmtDate(lwd)}`,
         html: mailHtml({ heading: 'Final Dues Clearance', colour: '#d97706',
-          lead: `<b>${escHtml(x.employee_name)}</b> leaves on <b>${fmtDate(lwd)}</b>. Each of you, please clarify the final dues (salary, advances, assets, recoveries) and mark them cleared in the ERP.`,
+          lead: `<b>${escHtml(x.employee_name)}</b> leaves on <b>${fmtDate(lwd)}</b>. Each of you, please check the final dues (salary, advances, assets, recoveries) and press <b>Confirm if cleared</b> in the ERP — it can be done after the last day too. The amount can be left blank if it is not known yet. The confirmed dues then go for approval.`,
           rows: [['Employee', `${escHtml(x.employee_name)} (${escHtml(x.employee_id || '')})`], ['Designation', escHtml(x.designation)], ['Department', escHtml(x.department)],
             ['Last Working Day', fmtDate(lwd)], ['To Clear', escHtml(clearers.map((d) => `${d.name} (${d.role})`).join(', '))], ['HR Note', nl2br(note)]],
           link: pageLink('exit') }),
@@ -1582,29 +1658,66 @@ function mountHiring(app, ctx) {
     const d = dues.find((y) => y.id === who) || bad('That person is not on the clearance list');
     if (d.status === 'cleared') bad(`${d.name} has already cleared`);
     const direction = ['payable', 'recoverable', 'nil'].includes(b.direction) ? b.direction : bad('Choose payable to the employee, recoverable from them, or nil');
-    const amount = direction === 'nil' ? 0 : optMoney(b.amount, 'Amount');
-    if (direction !== 'nil' && !amount) bad('Write the amount');
+    // The amount is often not to hand yet (30 Nov 2026: "amount compulsory
+    // nahi hai") — blank is kept as unknown, not 0.
+    const amount = direction === 'nil' ? 0 : (String(b.amount ?? '').trim() === '' ? null : optMoney(b.amount, 'Amount'));
     Object.assign(d, { status: 'cleared', direction, amount, note: str(b.note, 2000), at: new Date().toISOString(), by: me.by });
     const allClear = dues.every((y) => y.status === 'cleared');
     const r = await pool.query(`UPDATE hire_exits SET dues=$1, status=$2, updated_at=NOW() WHERE id=$3 AND status=$4 AND dues=$5`,
-      [JSON.stringify(dues), allClear ? X.CONTRACT : X.DUES, x.id, X.DUES, row.dues]);
+      [JSON.stringify(dues), allClear ? X.DUES_OK : X.DUES, x.id, X.DUES, row.dues]);
     if (!r.rowCount) bad('This record just changed — reload');
-    const amt = direction === 'nil' ? 'Nil' : `${inr(amount)} ${direction === 'payable' ? 'payable to employee' : 'to recover'}`;
-    await logStep(x.id, `Dues Cleared — ${d.name}`, [amt, who !== me.user.id ? `recorded by ${me.by}` : '', d.note].filter(Boolean).join(' · '), actor(me));
+    const amt = direction === 'nil' ? 'Nil' : `${amount == null ? 'amount not given' : inr(amount)} ${direction === 'payable' ? 'payable to employee' : 'to recover'}`;
+    await logStep(x.id, `Dues Confirmed — ${d.name}`, [amt, who !== me.user.id ? `recorded by ${me.by}` : '', d.note].filter(Boolean).join(' · '), actor(me));
     if (allClear) {
-      await logStep(x.id, 'All Dues Cleared', '', { id: null, name: 'System' });
-      later('dues-done ' + x.id, async () => {
-        const to = await emails(me.cfg.hr, me.cfg.users);
+      await logStep(x.id, 'All Dues Confirmed — sent for approval', '', { id: null, name: 'System' });
+      later('dues-approve ' + x.id, async () => {
+        const ids = me.cfg.duesApprover.length ? me.cfg.duesApprover : me.cfg.mgmt;
+        const to = await emails(ids, me.cfg.users);
         await send({
-          to: to.join(','), subject: `Dues cleared: ${x.employee_name} — leave contract next`,
-          html: mailHtml({ heading: 'Final Dues Cleared', colour: '#16a34a',
-            lead: `Everyone has cleared the final dues of <b>${escHtml(x.employee_name)}</b>. Get the final leave contract signed by the employee and upload it in the ERP.`,
-            rows: dues.map((y) => [y.name, escHtml(y.direction === 'nil' ? 'Nil' : `${inr(y.amount)} ${y.direction === 'payable' ? 'payable' : 'recoverable'}`) + (y.note ? ' — ' + nl2br(y.note) : '')]),
+          to: to.join(','), cc: (await emails(me.cfg.hr, me.cfg.users)).join(','),
+          subject: `Approve final dues: ${x.employee_name}`,
+          html: mailHtml({ heading: 'Final Dues — Your Approval', colour: '#d97706',
+            lead: `The final dues of <b>${escHtml(x.employee_name)}</b> (last day ${fmtDate(x.last_working_day)}) have been confirmed. Please approve them in the ERP — the leave contract follows.`,
+            rows: dues.map((y) => [y.name, escHtml(duesText(y)) + (y.note ? ' — ' + nl2br(y.note) : '')]),
             link: pageLink('exit') }),
-        }, 'dues-done');
+        }, 'dues-approve');
       });
     }
     return { ok: true, allClear };
+  }));
+
+  const duesText = (y) => (y.direction === 'nil' ? 'Nil' : `${y.amount == null ? 'amount to be given' : inr(y.amount)} ${y.direction === 'payable' ? 'payable' : 'recoverable'}`);
+
+  // Step 3b: the dues approver approves (→ leave contract) or sends the
+  // dues back to be confirmed again.
+  app.post('/api/hiring/exits/:id/dues-approve', requireAuth, route(null, async (req) => {
+    const me = req.hire;
+    const { x } = await loadExit(req.params.id, me);
+    if (!exitRights(x, me).approveDues) bad(x.status === X.DUES_OK ? 'Only the dues approver can approve these dues' : `It is ${x.status}`);
+    const approve = req.body?.decision !== 'back';
+    const note = str(req.body?.note, 2000);
+    if (!approve && !note) bad('Write why the dues are sent back');
+    if (approve) {
+      await move('hire_exits', x.id, X.DUES_OK, X.CONTRACT);
+    } else {
+      const dues = x.dues.map((d) => ({ ...d, status: 'pending' }));
+      await move('hire_exits', x.id, X.DUES_OK, X.DUES, ', dues=$2', [JSON.stringify(dues)]);
+    }
+    await logStep(x.id, approve ? 'Final Dues Approved' : 'Final Dues Sent Back', note, actor(me));
+    later('dues-decided ' + x.id, async () => {
+      const ids = approve ? me.cfg.hr : [...x.dues.map((d) => d.id), ...me.cfg.hr];
+      await send({
+        to: (await emails(ids, me.cfg.users)).join(','),
+        subject: approve ? `Dues approved: ${x.employee_name} — leave contract next` : `Dues sent back: ${x.employee_name}`,
+        html: mailHtml({ heading: approve ? 'Final Dues Approved' : 'Final Dues Sent Back', colour: approve ? '#16a34a' : '#dc2626',
+          lead: approve
+            ? `<b>${escHtml(me.by)}</b> has approved the final dues of <b>${escHtml(x.employee_name)}</b>. Get the final leave contract signed by the employee and upload it in the ERP.`
+            : `<b>${escHtml(me.by)}</b> has sent the final dues of <b>${escHtml(x.employee_name)}</b> back. Please check and confirm them again in the ERP.`,
+          rows: [...x.dues.map((y) => [y.name, escHtml(duesText(y)) + (y.note ? ' — ' + nl2br(y.note) : '')]), ['Remarks', nl2br(note)]],
+          link: pageLink('exit') }),
+      }, approve ? 'dues-approved' : 'dues-back');
+    });
+    return { ok: true };
   }));
 
   // Step 4 (optional): mail the leave contract to the employee to sign.
@@ -1667,6 +1780,9 @@ function mountHiring(app, ctx) {
       fnf_amount: b.fnf_amount === '' || b.fnf_amount == null ? null : optMoney(b.fnf_amount, 'Settlement amount'),
       fnf_on: optDate(b.fnf_on, 'Settlement date') || (b.fnf === 'Done' ? (prev.fnf_on || istToday()) : null),
       email_changed: !!b.email_changed,
+      // 30 Nov 2026: "dashboard se naam delete" is a tick of its own for HR,
+      // as it is the step people forget. Close Exit does the switching off.
+      login_off: !!b.login_off,
       updated_by: me.by, updated_at: new Date().toISOString(),
     };
     if (st.assets === 'No' && !st.assets_note) bad('Write which company assets are not returned');
@@ -1678,11 +1794,14 @@ function mountHiring(app, ctx) {
     if (st.assets !== (prev.assets || '')) changes.push(`Company assets returned: ${st.assets || '—'}`);
     if (st.fnf !== (prev.fnf || 'Process')) changes.push(`Full & final settlement: ${st.fnf === 'Done' ? 'Done' : 'In Process'}`);
     if (st.email_changed !== !!prev.email_changed) changes.push(`Email ID password changed: ${st.email_changed ? 'Yes' : 'No'}`);
+    if (st.login_off !== !!prev.login_off) changes.push(`Name off the dashboard / login inactive: ${st.login_off ? 'Yes' : 'No'}`);
     const close = !!b.close;
     if (close) {
       if (!st.assets) bad('Answer: company assets returned — Yes or No');
       if (st.fnf !== 'Done') bad('Full & final settlement must be Done to close the exit');
       if (!st.email_changed) bad('Change the email ID password first, then tick it');
+      if (!st.login_off) bad('Tick “remove from the dashboard (login inactive)” — Close Exit does it');
+      st.deactivate = true;
       if (!hadFnfDocs && !fnfFiles.length) bad('Upload the final settlement documents — they are compulsory to close the exit');
       st.closed_by = me.by; st.closed_at = new Date().toISOString();
     }
@@ -1748,7 +1867,7 @@ function mountHiring(app, ctx) {
           lead: `Every exit formality of <b>${escHtml(x.employee_name)}</b> is done. The record is saved in the Exit Folder of the Hiring & Exit FMS.`,
           rows: [['Employee', `${escHtml(x.employee_name)} (${escHtml(x.employee_id || '')})`], ['Designation', escHtml(x.designation)], ['Department', escHtml(x.department)],
             ['Exit Type', escHtml(x.exit_type)], ['Notice Date', fmtDate(x.notice_date)], ['Last Working Day', fmtDate(x.last_working_day)],
-            ['Final Dues', escHtml(x.dues.map((d) => `${d.name}: ${d.direction === 'nil' ? 'Nil' : inr(d.amount) + ' ' + (d.direction === 'payable' ? 'payable' : 'recoverable')}`).join(' · '))],
+            ['Final Dues', escHtml(x.dues.map((d) => `${d.name}: ${duesText(d)}`).join(' · '))],
             ['Company Assets Returned', escHtml(st.assets + (st.assets_note ? ' — ' + st.assets_note : ''))],
             ['Full & Final Settlement', escHtml(`Done${fnfAmount ? ' · ' + inr(Math.abs(fnfAmount)) + (fnfAmount >= 0 ? ' paid' : ' recovered') : ''}${st.fnf_on ? ' on ' + fmtDate(st.fnf_on) : ''}`)],
             ['Email ID Password', 'Changed'], ['ERP', escHtml(notes.join(' · '))], ['Closed By', escHtml(me.by)]],
@@ -1756,6 +1875,38 @@ function mountHiring(app, ctx) {
       }, 'exit-done');
     });
     return { ok: true, notes };
+  }));
+
+  // 30 Nov 2026: once an exit is complete, HR tells the whole company. Sent
+  // only from this button (never on its own), to every active login's mail,
+  // BCC so nobody gets the full list. A second send asks for confirmation.
+  app.post('/api/hiring/exits/:id/farewell', requireAuth, route(null, async (req) => {
+    const me = req.hire;
+    const { x, row } = await loadExit(req.params.id, me);
+    if (!exitRights(x, me).farewell) bad('The company mail goes once the exit is completed');
+    const b = req.body || {};
+    if (x.settlement.farewell_at && !b.again) bad(`Already sent on ${fmtDate(String(x.settlement.farewell_at).slice(0, 10))} — send again?`);
+    const message = str(b.message, 4000) || bad('Write the message');
+    const subject = str(b.subject, 200) || `${x.employee_name} has left the company`;
+    const users = await activeUsers();
+    const list = [];
+    for (const u of users) {
+      if (u.id === x.user_id) continue;
+      const e = await notifyAddressFor(u.id, u.email).catch(() => u.email);
+      if (e && EMAIL_RE.test(e)) list.push(e.toLowerCase());
+    }
+    const bcc = uniq(list);
+    if (!bcc.length) bad('No active employee has an email on file');
+    const ok = await send({
+      to: process.env.SMTP_USER, bcc: bcc.join(', '), fromName: 'Lallubhai Amichand – HR', subject,
+      html: mailHtml({ heading: 'Farewell', lead: nl2br(message) }),
+    }, `farewell → ${bcc.length}`);
+    if (!ok) bad('The mail could not be sent — check the SMTP settings');
+    const st = { ...x.settlement, farewell_at: new Date().toISOString(), farewell_by: me.by, farewell_count: bcc.length };
+    const r = await pool.query(`UPDATE hire_exits SET settlement=$1, updated_at=NOW() WHERE id=$2 AND (settlement <=> $3)`, [JSON.stringify(st), x.id, row.settlement ?? null]);
+    if (!r.rowCount) bad('This record just changed — reload');
+    await logStep(x.id, 'Farewell Mail Sent to All', `${bcc.length} employees`, actor(me));
+    return { ok: true, count: bcc.length };
   }));
 
   app.post('/api/hiring/exits/:id/withdraw', requireAuth, route(null, async (req) => {
@@ -1790,6 +1941,7 @@ function mountHiring(app, ctx) {
     if (b.hr !== undefined) await writeCfg('hr', ids(b.hr, 'HR'));
     if (b.mgmt !== undefined) await writeCfg('mgmt', ids(b.mgmt, 'Approving management'));
     if (b.dues !== undefined) await writeCfg('dues', ids(b.dues, 'Final dues'));
+    if (b.duesApprover !== undefined) await writeCfg('duesApprover', ids(b.duesApprover, 'Final dues approver'));
     if (b.interviewers !== undefined) await writeCfg('interviewers', ids(b.interviewers, 'Interviewers'));
     if (b.inquiry !== undefined) {
       const e = str(b.inquiry).toLowerCase();
@@ -1875,6 +2027,7 @@ function mountHiring(app, ctx) {
           .files a { display:inline-flex; gap:6px; align-items:center; font-size:13px; font-weight:600; text-decoration:none; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:6px 10px; margin:10px 6px 0 0; }
           .jdmore { display:none; margin-top:8px; padding:5px 12px; font-size:12.5px; font-weight:700; color:#0150AA; background:#eff6ff; border:1px solid #bfdbfe; border-radius:7px; }
           .formh { font-size:17px; font-weight:800; margin:0 0 4px; }
+          .up { background:#eff6ff; border:1.5px dashed #93c5fd; border-radius:10px; padding:12px 14px; margin:10px 0 4px; }
           .shared { margin-top:18px; background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; border-radius:10px; padding:10px 12px; font-size:13px; }
           button[type=submit] { width:100%; padding:13px; font-size:15px; }
           @media (max-width:900px) {
@@ -1898,15 +2051,20 @@ function mountHiring(app, ctx) {
             <div class="formh">Share a candidate's CV</div>
             <p>For <b>${escHtml(agency.name)}</b>. Fill this form once per candidate — you can come back to this link any time while the position is open.</p>
             <form id="f">
+              <div class="up">
+                <label>Upload CV and documents (PDF / Word / image — up to 5 files, 4 MB each) *</label>
+                <input name="cv" type="file" multiple required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,application/pdf,image/*">
+                <div class="note" id="picked" style="margin:6px 0 0;"></div>
+              </div>
+              <div class="note" style="margin:4px 0 10px;">The details below are optional — fill what you have.</div>
               <div class="row">
-                <div><label>Candidate name *</label><input name="name" required maxlength="255"></div>
-                <div><label>Phone *</label><input name="phone" required maxlength="64"></div>
+                <div><label>Candidate name</label><input name="name" maxlength="255" placeholder="Taken from the file name if left blank"></div>
+                <div><label>Phone</label><input name="phone" maxlength="64"></div>
                 <div><label>Email</label><input name="email" type="email" maxlength="255"></div>
                 <div><label>Total experience</label><input name="experience" maxlength="128" placeholder="e.g. 4 years"></div>
                 <div><label>Current CTC</label><input name="current_ctc" maxlength="64"></div>
                 <div><label>Expected CTC</label><input name="expected_ctc" maxlength="64"></div>
                 <div><label>Notice period</label><input name="notice_period" maxlength="64" placeholder="e.g. 30 days"></div>
-                <div><label>CV (PDF or Word, up to 4 MB) *</label><input name="cv" type="file" required accept=".pdf,.doc,.docx,application/pdf"></div>
               </div>
               <label>Remarks</label><textarea name="notes" rows="2" maxlength="2000"></textarea>
               <button type="submit" id="go">Submit CV</button>
@@ -1929,21 +2087,25 @@ function mountHiring(app, ctx) {
         }
         const f = document.getElementById('f'), msg = document.getElementById('msg'), go = document.getElementById('go');
         const show = (t, ok) => { msg.textContent = t; msg.className = 'msg ' + (ok ? 'ok' : 'err'); };
+        const picked = document.getElementById('picked');
+        f.cv.addEventListener('change', () => { picked.textContent = [...f.cv.files].map((x) => x.name).join(', '); });
         f.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const file = f.cv.files[0];
-          if (!file) return show('Attach the CV', false);
-          if (file.size > 4 * 1024 * 1024) return show('The CV is over 4 MB', false);
+          const files = [...f.cv.files];
+          if (!files.length) return show('Attach the CV', false);
+          if (files.length > 5) return show('At most 5 files at a time', false);
+          if (files.some((x) => x.size > 4 * 1024 * 1024)) return show('Each file must be under 4 MB', false);
+          if (files.reduce((n, x) => n + x.size, 0) > 8 * 1024 * 1024) return show('All files together must be under 8 MB', false);
           go.disabled = true; go.textContent = 'Uploading…';
           try {
-            const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
-            const body = { t: ${JSON.stringify(t)}, cv: { name: file.name, dataUrl } };
+            const read = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res({ name: file.name, dataUrl: r.result }); r.onerror = rej; r.readAsDataURL(file); });
+            const body = { t: ${JSON.stringify(t)}, cvs: await Promise.all(files.map(read)) };
             ['name','phone','email','experience','current_ctc','expected_ctc','notice_period','notes'].forEach((k) => body[k] = f[k].value);
             const res = await fetch('/hire-cv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             const out = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(out.error || 'Could not submit');
-            show('Thank you — the CV of ' + body.name + ' has been received. You can submit another one.', true);
-            f.reset();
+            show('Thank you — the CV of ' + (out.name || body.name) + ' has been received. You can submit another one.', true);
+            f.reset(); picked.textContent = '';
           } catch (err) { show(err.message, false); }
           go.disabled = false; go.textContent = 'Submit CV';
         });`;
@@ -1974,15 +2136,25 @@ function mountHiring(app, ctx) {
       const k = await cvClaim(String(b.t || ''));
       if (k.error) return res.status(400).json({ error: k.error });
       if (k.closed) return res.status(400).json({ error: 'This position is no longer open.' });
-      const f = candFields(b);
-      if (!f.phone) bad('Give the candidate\'s phone number');
-      const files = decodeFiles(b.cv ? [b.cv] : [], 'CV', { only: ['pdf', 'doc', 'docx'] });
+      // 30 Nov 2026: agencies are short of time — the CV upload (several
+      // documents) is the only thing asked; name / phone / email are
+      // optional and the name falls back to the first file's name.
+      const files = decodeFiles(Array.isArray(b.cvs) ? b.cvs : b.cv ? [b.cv] : [], 'CV', { only: ['pdf', 'doc', 'docx', 'jpg', 'png', 'webp'] });
       if (!files.length) bad('Attach the CV');
+      const fileBase = files[0].name.replace(/\.[^.]*$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 255) || 'CV';
+      const email = str(b.email).toLowerCase();
+      if (email && !EMAIL_RE.test(email)) bad(`"${email}" is not a valid email`);
+      const f = {
+        name: str(b.name) || fileBase, email, phone: str(b.phone, 64), experience: str(b.experience, 128), current_ctc: str(b.current_ctc, 64),
+        expected_ctc: str(b.expected_ctc, 64), notice_period: str(b.notice_period, 64), notes: str(b.notes, 4000),
+      };
       // The same person twice from the same agency is a double submit.
-      const dup = await q('SELECT id FROM hire_candidates WHERE request_id=$1 AND agency_id=$2 AND (LOWER(name)=$3 AND phone=$4)', [k.r.id, k.agency.id, f.name.toLowerCase(), f.phone]);
-      if (dup.length) bad(`${f.name} has already been submitted for this position`);
+      if (f.phone) {
+        const dup = await q('SELECT id FROM hire_candidates WHERE request_id=$1 AND agency_id=$2 AND (LOWER(name)=$3 AND phone=$4)', [k.r.id, k.agency.id, f.name.toLowerCase(), f.phone]);
+        if (dup.length) bad(`${f.name} has already been submitted for this position`);
+      }
       const id = await addCandidate(k.r, f, { source: k.agency.name, agencyId: k.agency.id, by: { id: null, name: k.agency.name }, files });
-      res.json({ ok: true, id });
+      res.json({ ok: true, id, name: f.name });
     } catch (e) {
       if (e instanceof UserError) return res.status(e.status).json({ error: e.message });
       console.error('[hire] /hire-cv —', e.message);
