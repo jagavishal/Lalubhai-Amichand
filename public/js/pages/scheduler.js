@@ -463,7 +463,8 @@ window.Pages.scheduler = (() => {
         + _row('note', 'Open <b>All Tasks</b> to update it.');
     } else if (kind === 'leave') {
       const l = item;
-      title = l.mgmt && l.reason === 'Ahmedabad Office' ? `${l.name} — at Ahmedabad Office` : `${l.name || 'Employee'} — on leave`;
+      title = l.mgmt && l.reason === 'Ahmedabad Office' ? `${l.name} — at Ahmedabad Office`
+        : l.mgmt && l.reason && l.reason !== 'On Leave' ? `${l.name} — ${l.reason}` : `${l.name || 'Employee'} — on leave`;
       when = l.fromDate === l.toDate ? _fmtLongDate(l.fromDate) : `${_fmtLongDate(l.fromDate)} – ${_fmtLongDate(l.toDate)}`;
       body = _row('flag', esc([l.mgmt ? 'Management · ' + (l.reason || 'not available') : l.leaveType, l.halfDay && l.halfDay !== 'full' ? l.halfDay + ' half' : ''].filter(Boolean).join(' · ')))
         + (l.mgmt
@@ -1106,7 +1107,9 @@ window.Pages.scheduler = (() => {
             <option value="">— Select —</option>
             <option value="Ahmedabad Office">Ahmedabad Office</option>
             <option value="On Leave">On Leave</option>
+            <option value="__other">Other reason…</option>
           </select>
+          <input id="sch-ml-other" maxlength="120" placeholder="Type the reason — e.g. Client visit, Mumbai" style="${inputStyle}display:none;margin-top:6px;" />
         </div>
         <div style="grid-column:1/-1;">
           <label style="${labelStyle}">Note</label>
@@ -1133,11 +1136,15 @@ window.Pages.scheduler = (() => {
     const fromEl = document.getElementById('sch-ml-from');
     const toEl = document.getElementById('sch-ml-to');
     fromEl.addEventListener('change', () => { if (!toEl.value || toEl.value < fromEl.value) toEl.value = fromEl.value; });
+    const reasonEl = document.getElementById('sch-ml-reason'), otherEl = document.getElementById('sch-ml-other');
+    reasonEl.addEventListener('change', () => { otherEl.style.display = reasonEl.value === '__other' ? '' : 'none'; if (reasonEl.value === '__other') otherEl.focus(); });
     document.getElementById('sch-ml-name').focus();
     document.getElementById('sch-ml-save').addEventListener('click', async () => {
       const name = document.getElementById('sch-ml-name').value.trim();
       const fromDate = fromEl.value, toDate = toEl.value || fromEl.value;
-      const reason = document.getElementById('sch-ml-reason').value;
+      const pick = document.getElementById('sch-ml-reason').value;
+      const reason = pick === '__other' ? document.getElementById('sch-ml-other').value.trim() : pick;
+      if (pick === '__other' && !reason) { Utils.showToast('Type the reason', 'error'); return; }
       if (!name || !fromDate) { Utils.showToast('Name and From date are required', 'error'); return; }
       if (!reason) { Utils.showToast('Pick a reason', 'error'); return; }
       if (toDate < fromDate) { Utils.showToast('To date is before From date', 'error'); return; }

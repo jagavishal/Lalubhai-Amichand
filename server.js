@@ -436,6 +436,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS management_leaves (id VARCHAR(16) PRIMARY KEY, name VARCHAR(255) NOT NULL, from_date DATE NOT NULL, to_date DATE NOT NULL, half_day VARCHAR(8) DEFAULT 'full', note VARCHAR(500) DEFAULT '', created_by VARCHAR(16) DEFAULT NULL, created_by_name VARCHAR(255) DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Why they are away — "Ahmedabad Office" or "On Leave" (27 Nov 2026, replaces the half-day pick).
   `ALTER TABLE management_leaves ADD COLUMN IF NOT EXISTS reason VARCHAR(40) DEFAULT ''`,
+  // "Other reason" is typed by hand (27 Nov 2026 meeting) — room for it.
+  `ALTER TABLE management_leaves MODIFY COLUMN reason VARCHAR(120) DEFAULT ''`,
 ];
 
 // ── HRMS ──────────────────────────────────────────────────────────────────────
@@ -6330,7 +6332,6 @@ app.get('/api/scheduler', requireAuth, async (req, res) => {
 // handed the 'management_leave' feature on the Scheduler page, e.g. Archana,
 // who keeps the office calendar — and shown to everyone on the Scheduler as a
 // leave. Not part of HR leave balances or payroll.
-const MGMT_REASONS = ['Ahmedabad Office', 'On Leave'];
 app.post('/api/management-leaves', requireAuth, requireFeature('scheduler', 'management_leave'), async (req, res) => {
   try {
     await ensureSchema();
@@ -6342,7 +6343,8 @@ app.post('/api/management-leaves', requireAuth, requireFeature('scheduler', 'man
     if (!name || !from || !to) return res.status(400).json({ error: 'Name and dates are required' });
     if (to < from) return res.status(400).json({ error: 'To date is before From date' });
     const half = ['first', 'second'].includes(b.halfDay) && from === to ? b.halfDay : 'full';
-    const reason = MGMT_REASONS.includes(b.reason) ? b.reason : '';
+    // Ahmedabad Office / On Leave, or any other reason typed in.
+    const reason = String(b.reason || '').trim().replace(/\s+/g, ' ').slice(0, 120);
     if (!reason) return res.status(400).json({ error: 'Pick a reason' });
     const id = 'ML' + Date.now().toString(36).toUpperCase();
     await pool.query(

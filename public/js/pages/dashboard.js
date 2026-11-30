@@ -218,7 +218,7 @@ window.Pages.dashboard = (function () {
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 12 0v1"/><path d="m17 3 4 4M21 3l-4 4"/></svg>
           </span>
           <div style="flex:1;min-width:0;">
-            <div class="db-hero-label" style="color:#475569;">Not Available Today</div>
+            <div class="db-hero-label" style="color:#475569;">Management Update</div>
             <div class="db-big" style="font-size:1.6rem;font-weight:800;color:var(--text-primary);margin-top:2px;line-height:1.2;">${list.length} from Management</div>
             <div class="db-sub" style="display:flex;flex-direction:column;gap:2px;margin-top:8px;">
               ${list.map((r) => `<div style="font-size:13px;"><b style="color:var(--text-primary);">${esc(r.name)}</b>
