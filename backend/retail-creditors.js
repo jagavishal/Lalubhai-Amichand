@@ -92,6 +92,27 @@ const money = (v) => {
 /* The sheet: a header row naming Party / Bill Date / Bill No / Amount (in
    any order, anywhere in the first 15 rows). A row with no party carries the
    party above it (sheets often write the name once per group). */
+/* Shop sheets are typed dd-mm-yyyy on an Excel set to month-first (US): a
+   typed "07-08-2026" (7 Aug) becomes a real date of 8 July, while
+   "15-08-2026" stays text as there is no month 15. So when a sheet mixes
+   real-date cells with text dates, the real ones were turned around — day and
+   month go back when that brings the date nearer the sheet's text dates
+   (Bopal SA CR.LIST, 30 Nov 2026: "date galat le raha hai, mera format dd-mm-yyyy"). */
+function unswapDates(bills) {
+  const ser = bills.filter((b) => b._serial), text = bills.filter((b) => !b._serial);
+  if (!ser.length || !text.length) return 0;
+  const t = text.map((b) => Date.parse(b.date)).sort((a, b) => a - b);
+  const mid = t[Math.floor(t.length / 2)];
+  let n = 0;
+  for (const b of ser) {
+    const [y, m, d] = b.date.split('-').map(Number);
+    if (d > 12 || d === m) continue;
+    const sw = `${y}-${String(d).padStart(2, '0')}-${String(m).padStart(2, '0')}`;
+    if (Math.abs(Date.parse(sw) - mid) < Math.abs(Date.parse(b.date) - mid)) { b.date = sw; n++; }
+  }
+  return n;
+}
+
 function parseSheet(rows) {
   rows = (Array.isArray(rows) ? rows : []).slice(0, 5000).map((r) => (Array.isArray(r) ? r : []));
   const txt = (v) => String(v ?? '').trim();
@@ -124,12 +145,15 @@ function parseSheet(rows) {
     if (!date) { skipped.push(`Row ${i + 1} (${party}): bill date "${txt(r[col.date])}" not read`); continue; }
     if (amount == null) { skipped.push(`Row ${i + 1} (${party}): no amount`); continue; }
     const bill = { party: party.slice(0, 255), date, no: col.no >= 0 ? txt(r[col.no]).slice(0, 64) : '', amount: round2(amount) };
+    if (typeof r[col.date] === 'number' || /^\d{5}(\.\d+)?$/.test(txt(r[col.date]))) bill._serial = true;
     const chq = col.chq >= 0 ? txt(r[col.chq]).slice(0, 64) : '';
     if (chq) { bill.chequeNo = chq; bill.chequeDate = (col.chqDate >= 0 && dateIn(r[col.chqDate])) || null; }
     out.push(bill);
   }
   if (!out.length) bad('No bills found under the headings');
-  return { bills: out, skipped };
+  const fixedDates = unswapDates(out);
+  for (const b of out) delete b._serial;
+  return { bills: out, skipped, fixedDates };
 }
 
 function mountRetailCreditors(app, ctx) {
@@ -187,7 +211,7 @@ function mountRetailCreditors(app, ctx) {
     const p = parseSheet(req.body?.sheet);
     return { count: p.bills.length, total: round2(p.bills.reduce((a, b) => a + b.amount, 0)), parties: new Set(p.bills.map((b) => b.party.toLowerCase())).size,
       from: p.bills.reduce((a, b) => (a && a < b.date ? a : b.date), null), to: p.bills.reduce((a, b) => (a && a > b.date ? a : b.date), null),
-      settled: p.bills.filter((b) => b.chequeNo).length, skipped: p.skipped.slice(0, 30), sample: p.bills.slice(0, 8) };
+      settled: p.bills.filter((b) => b.chequeNo).length, fixedDates: p.fixedDates, skipped: p.skipped.slice(0, 30), sample: p.bills.slice(0, 8) };
   }));
 
   // Upload: new bills added; a bill already there (same party, date, no. and amount) is skipped.

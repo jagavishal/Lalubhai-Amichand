@@ -139,12 +139,11 @@ window.Pages['retail-creditors'] = (() => {
           box.insertAdjacentHTML('beforeend', `<div id="rcu-out">${H.spinner('Reading…')}</div>`);
           const out = box.querySelector('#rcu-out');
           try {
-            // The dates as the sheet shows them, read day first. A sheet typed
-            // dd/mm on a US-format Excel stores 07/08 as 8 July but shows
-            // "07/08/2026" — what the shop meant is what is shown (Bopal SA CR.LIST).
-            sheet = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '' });
+            // raw:true — a real date cell comes as its number, text as typed; the
+            // server turns back dd-mm dates a US-format Excel stored month-first.
+            sheet = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' });
             const p = await H.post('/api/retail-creditors/preview', { sheet });
-            out.innerHTML = `${p.settled ? `<div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:8px 12px;font-size:12px;margin-bottom:8px;">${p.settled} bill${p.settled > 1 ? 's have' : ' has'} a cheque no. — they come in as Settled.</div>` : ''}<div style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;border-radius:10px;padding:10px 14px;font-size:12.5px;">
+            out.innerHTML = `${p.fixedDates ? `<div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:8px 12px;font-size:12px;margin-bottom:8px;">${p.fixedDates} date${p.fixedDates > 1 ? 's' : ''} that Excel had turned around (dd-mm typed on a US-format Excel) — read back as dd-mm-yyyy.</div>` : ''}${p.settled ? `<div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:8px 12px;font-size:12px;margin-bottom:8px;">${p.settled} bill${p.settled > 1 ? 's have' : ' has'} a cheque no. — they come in as Settled.</div>` : ''}<div style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;border-radius:10px;padding:10px 14px;font-size:12.5px;">
               <b>${p.count}</b> bills · <b>${p.parties}</b> parties · total <b>${amt(p.total)}</b> · bill dates ${dmy(p.from)} to ${dmy(p.to)}</div>
               ${p.skipped.length ? `<div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:8px 12px;font-size:12px;margin-top:8px;">Left out:<br>${p.skipped.map(esc).join('<br>')}</div>` : ''}
               <table class="rc-tbl" style="margin-top:8px;"><thead><tr><th>Party</th><th>Bill Date</th><th>Bill No</th><th class="n">Amount</th></tr></thead><tbody>
