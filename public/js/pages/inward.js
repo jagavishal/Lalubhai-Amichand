@@ -199,7 +199,7 @@ window.Pages['inward'] = (() => {
           const url = '/api/ims/items?category=' + encodeURIComponent(_category) + (query ? '&q=' + encodeURIComponent(query) : '');
           const matches = await Utils.apiFetch(url) || [];
           if (!matches.length) { dd.style.display = 'none'; return; }
-          dd.innerHTML = matches.slice(0, 30).map(m => '<div class="inw-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.itemCode) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-uom="' + esc(m.uom) + '">'
+          dd.innerHTML = '<div style="padding:5px 12px;font-size:11px;color:#94a3b8;border-bottom:1px solid #f1f5f9;">' + matches.length + ' item' + (matches.length === 1 ? '' : 's') + '</div>' + matches.map(m => '<div class="inw-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.itemCode) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-uom="' + esc(m.uom) + '">'
             + '<b>' + esc(m.itemCode) + '</b> — ' + esc(m.description)
             + (_showSize() && m.size ? ' <span style="color:#64748b;">[' + esc(m.size) + ']</span>' : '')
             + ' <span style="color:#94a3b8;">(stock: ' + esc(m.currentStock) + ')</span></div>').join('');
