@@ -108,7 +108,7 @@ window.Pages['mis-finance'] = (() => {
         { key: 'uploads', label: 'Uploads', count: D.uploads.length },
         { key: 'mapping', label: 'Ledger Mapping' },
         { key: 'salary', label: 'Salary' },
-        { key: 'annex', label: 'Annexure' },
+        { key: 'annex', label: 'Export Stock' },
         { key: 'stock', label: 'Stock Summary' },
         { key: 'divisions', label: 'Divisions' },
       ], _tab)}
@@ -832,7 +832,7 @@ window.Pages['mis-finance'] = (() => {
         <label class="btn-secondary btn-sm" style="margin-left:auto;cursor:pointer;">Import “Ann” sheet<input type="file" id="ann-file" accept=".xlsx,.xls" style="display:none;" /></label>
         <button class="btn-primary btn-sm" id="ann-save">Save</button>
       </div>
-      <div class="mf-note">Month-wise Sales and Purchase of <b>${esc(_annDiv)}</b>. These feed the Stock Summary: in Uploads → <b>Edit Stock / Interest</b>, “Work out from Annexure” gives the closing stock (opening Kgs + purchased − sold, valued at the average cost).</div>
+      <div class="mf-note">Month-wise Sales and Purchase of <b>${esc(_annDiv)}</b>. These feed the Stock Summary: in Uploads → <b>Edit Stock / Interest</b>, “Work out closing stock from Export Stock” gives the closing stock (opening Kgs + purchased − sold, valued at the average cost).</div>
       <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;">${ANN.blocks.map(block).join('')}</div>`;
   }
   async function annexImport(file) {
@@ -842,7 +842,7 @@ window.Pages['mis-finance'] = (() => {
     const name = wb.SheetNames.find((n) => /^ann/i.test(n)) || wb.SheetNames[0];
     const sheet = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' });
     const r = await H.post('/api/mis-finance/annex/import', { sheet });
-    if (!(await Utils.showConfirm(`Import ${r.months.length} months (${r.months[0].month} to ${r.months[r.months.length - 1].month}) from sheet “${name}” into ${_annDiv}? Months already there are replaced.`, { title: 'Import Annexure', confirmText: 'Import' }))) return;
+    if (!(await Utils.showConfirm(`Import ${r.months.length} months (${r.months[0].month} to ${r.months[r.months.length - 1].month}) from sheet “${name}” into ${_annDiv}? Months already there are replaced.`, { title: 'Import Export Stock', confirmText: 'Import' }))) return;
     await H.post('/api/mis-finance/annex', { division: _annDiv, months: r.months });
     H.toast(`${r.months.length} months imported`);
     ANN = null; await render();
@@ -891,7 +891,7 @@ window.Pages['mis-finance'] = (() => {
         <select id="stk-fy" style="${H.CONTROL}max-width:150px;">${fyList.map((f) => `<option${f === STK.fy ? ' selected' : ''}>${f}</option>`).join('')}</select>
         <button class="btn-primary btn-sm" id="stk-save" style="margin-left:auto;">Save</button>
       </div>
-      <div class="mf-note">Stock Summary of <b>${esc(_stkDiv)}</b>, ${esc(STK.fy)}: opening as on 1 April + purchases − sales (from the <b>Annexure</b> tab) = closing, valued at the average cost of opening + purchases. Each month opens with the month before's closing. The reports change only when you press <b>Apply</b> below.</div>
+      <div class="mf-note">Stock Summary of <b>${esc(_stkDiv)}</b>, ${esc(STK.fy)}: opening as on 1 April + purchases − sales (from the <b>Export Stock</b> tab) = closing, valued at the average cost of opening + purchases. Each month opens with the month before's closing. The reports change only when you press <b>Apply</b> below.</div>
       <div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 16px;margin-bottom:12px;display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;">
         <b style="font-size:13px;width:100%;">Opening stock as on 1 April ${esc(STK.fy.slice(0, 4))}${o.typed === false ? ' <span style="font-weight:400;color:#64748b;font-size:11.5px;">(carried from last March — type to change)</span>' : ''}</b>
         <label style="font-size:12px;color:#475569;font-weight:600;display:flex;flex-direction:column;gap:3px;">Kgs${inp('id="stk-oq"', o.typed ? o.qty : (o.qty != null ? Math.round(o.qty * 1000) / 1000 : ''), 140)}</label>
@@ -1003,7 +1003,7 @@ window.Pages['mis-finance'] = (() => {
           + H.field('ms-oqty', 'Opening Stock (Kgs)', u.opening_qty ?? '', { type: 'number', step: '0.001', hint: 'Blank = last period\'s closing Kgs' })
           + H.field('ms-cqty', 'Closing Stock (Kgs)', u.closing_qty ?? '', { type: 'number', step: '0.001' })
           + H.field('ms-int', 'Interest Paid (₹)', u.interest_paid ?? '', { type: 'number', step: '0.01', hint: 'Interest on loans in this period' }))
-          + `<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button type="button" class="btn-secondary btn-sm" id="ms-ann">Work out closing stock from Annexure</button><span id="ms-ann-out" style="font-size:12px;color:#475569;"></span></div>`,
+          + `<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button type="button" class="btn-secondary btn-sm" id="ms-ann">Work out closing stock from Export Stock</button><span id="ms-ann-out" style="font-size:12px;color:#475569;"></span></div>`,
         onOpen: () => {
           document.getElementById('ms-ann').onclick = async () => {
             const out = document.getElementById('ms-ann-out');

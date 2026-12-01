@@ -1591,7 +1591,7 @@ function mountMisFinance(app, ctx) {
     const openAmt = req.query.opening_stock !== undefined && req.query.opening_stock !== '' ? Number(req.query.opening_stock) : (u.opening_stock == null ? null : Number(u.opening_stock));
     if (openQty == null || openAmt == null) bad('Type the Opening Stock (₹) and Opening Stock (Kgs) first');
     const rows = await q('SELECT * FROM mis_annex WHERE division = $1 AND month >= $2 AND month <= $3', [u.division, from.slice(0, 7), to.slice(0, 7)]);
-    if (!rows.length) bad(`No Annexure months for ${u.division} in this period — fill the Annexure tab first`);
+    if (!rows.length) bad(`No Export Stock months for ${u.division} in this period — fill the Export Stock tab first`);
     const sum = (k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
     const pq = sum('purch_qty'), pa = sum('purch_amt'), sq = sum('sales_qty'), sa = sum('sales_amt');
     const closeQty = Math.round((openQty + pq - sq) * 1000) / 1000;
