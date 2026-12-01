@@ -472,11 +472,6 @@ SCHEMA.push(...QA_SCHEMA);
 // copy. See backend/board-resolution.js.
 const { BR_SCHEMA, mountBoardResolution } = require('./backend/board-resolution.js');
 SCHEMA.push(...BR_SCHEMA);
-// Trading PO (Requisition Extrusion) & PI: create → Suresh approves → Brinda
-// Ma'am final approval, with digital signatures on the PDF. See
-// backend/trading-docs.js.
-const { TDOC_SCHEMA, mountTradingDocs } = require('./backend/trading-docs.js');
-SCHEMA.push(...TDOC_SCHEMA);
 // Hiring FMS: job request → agencies → CVs → interview → offer approval →
 // candidate answer → onboarding checklist; plus the exit formality. See
 // backend/hiring.js.
@@ -7075,24 +7070,6 @@ mountBoardResolution(app, {
     if (isSuperAdmin(user) || rolesOf(user).includes('Admin')) return true;
     const perms = await getUserPermissions(user?.id);
     return !!(perms && Array.isArray(perms.grants) && perms.grants.includes('board-resolution'));
-  },
-});
-
-// ── Trading PO & PI Approval routes ───────────────────────────────────────────
-// Everything under /api/trading-docs/ plus /tdoc-action (approve / reject from
-// the mail) and /tdoc-verify (public check of a signed copy). Page users = the
-// 'trading-docs' page (same rule as any Trading page); approvers come from the
-// page's own Settings. See backend/trading-docs.js.
-mountTradingDocs(app, {
-  q, pool, ensureSchema, requireAuth, withSeqId, getMailer, notifyAddressFor,
-  istToday, appOrigin: APP_ORIGIN, useDb: USE_DB, isAdminUser, secret: SESSION_SECRET,
-  tokenFor: leaveTokenFor, readToken: readLeaveToken, actionPage: _leaveActionPage,
-  // Mirrors Sidebar.canAccess for an ordinary (not adminOnly) page.
-  canOpenPage: async (user) => {
-    if (isSuperAdmin(user)) return true;
-    const perms = await getUserPermissions(user?.id);
-    if (!perms || !perms.pages) return true;
-    return perms.pages.includes('trading-docs');
   },
 });
 
@@ -15680,12 +15657,66 @@ app.get('/api/ims/masters', requireAuth, async (req, res) => {
   return res.json({ departments: await listDepartments(), categories: IMS_CATEGORIES, categoryTabs: IMS_CATEGORY_TABS, sources: IMS_SOURCES });
 });
 
+/* ── Stores SKUs come from the PR sheet's ITEM_CODE tab ──────────────────────
+   Khurshid: "SKU 86 ke baad ka code nahi aata" — the Stores book was imported
+   once from the store's own sheet and stopped at SKU 86, while purchasing keeps
+   numbering new items (SKU 87 … 893+) in the PR sheet's ITEM_CODE tab. Every
+   `SKU <n>` there that the ERP doesn't have yet is added to Stores (0 stock),
+   so new codes show up in Inward/Outward/Report within ~10 minutes.
+   No duplicates: codes compare with case, spaces and hyphens ignored ("SKU-87"
+   = "sku 87"), and a code the ERP already has is never touched — its
+   description, stock and history stay as they are, even where the sheet names
+   it differently (SKU 83–86 differ between the two; flagged to the user).
+   Only `SKU <n>` rows are taken — the tab also holds a test row and two RO
+   membranes coded by name. */
+const IMS_SKU_SYNC_TTL_MS = 10 * 60 * 1000;
+let _imsSkuSyncAt = 0;
+let _imsSkuSyncPromise = null;
+function _imsCodeKey(code) { return String(code || '').toUpperCase().replace(/[\s\-_.]+/g, ''); }
+function _syncStoresSkusFromSheet() {
+  if (Date.now() - _imsSkuSyncAt < IMS_SKU_SYNC_TTL_MS) return Promise.resolve();
+  if (_imsSkuSyncPromise) return _imsSkuSyncPromise;
+  _imsSkuSyncPromise = (async () => {
+    const sheetRows = await _loadPrItemCatalog('ITEM_CODE');
+    if (!sheetRows.length) return; // no Google creds / empty read — change nothing
+    const have = new Set((await q('SELECT item_code FROM ims_items')).map(r => _imsCodeKey(r.item_code)));
+    const add = [];
+    for (const r of sheetRows) {
+      const m = /^SKU[\s\-_]*(\d+)$/i.exec(String(r.code || '').trim());
+      if (!m) continue;
+      const code = 'SKU ' + Number(m[1]);
+      const key = _imsCodeKey(code);
+      if (have.has(key)) continue;
+      have.add(key);
+      add.push([code, String(r.description || '').replace(/\s+/g, ' ').trim().slice(0, 255)]);
+    }
+    for (let i = 0; i < add.length; i += 100) {
+      const chunk = add.slice(i, i + 100);
+      const params = [];
+      const values = chunk.map(([code, desc]) => {
+        params.push(code, desc);
+        return `($${params.length - 1},$${params.length},0,'Stores')`;
+      });
+      await pool.query(`INSERT INTO ims_items (item_code, description, current_stock, category) VALUES ${values.join(',')}`, params);
+    }
+    if (add.length) console.log('[ims] Stores: added', add.length, 'SKUs from the PR sheet ITEM_CODE tab:', add[0][0], '…', add[add.length - 1][0]);
+  })().catch(e => {
+    console.error('[ims] ITEM_CODE sync failed:', e.message);
+  }).finally(() => {
+    _imsSkuSyncAt = Date.now(); // also after a failure: retry in 10 min, not on every keystroke
+    _imsSkuSyncPromise = null;
+  });
+  return _imsSkuSyncPromise;
+}
+
 // GET /api/ims/items?q=&lowStock=1&category=Stores — item master search; backs
 // both the IMS dashboard table and the Inward/Outward item-code typeahead.
 // category is omitted/'' for "All".
 app.get('/api/ims/items', requireAuth, async (req, res) => {
   try {
     await ensureSchema();
+    const category0 = String(req.query.category || '').trim();
+    if (!category0 || category0 === 'Stores') await _syncStoresSkusFromSheet();
     const search = String(req.query.q || '').trim();
     const lowStock = req.query.lowStock === '1';
     const negativeStock = req.query.negativeStock === '1';
@@ -15705,7 +15736,10 @@ app.get('/api/ims/items', requireAuth, async (req, res) => {
     }
     if (itemCode) { params.push(`%${itemCode}%`); clauses.push(`item_code LIKE $${params.length}`); }
     if (itemName) { params.push(`%${itemName}%`); clauses.push(`description LIKE $${params.length}`); }
-    if (lowStock) clauses.push('current_stock <= moq');
+    // moq > 0: an item with no reorder level set isn't "low" — without this the
+    // ~800 zero-stock SKUs synced from ITEM_CODE would flood the Low stock list
+    // (same rule as the stock summary's `low` count).
+    if (lowStock) clauses.push('current_stock <= moq AND moq > 0');
     if (negativeStock) clauses.push('current_stock < 0');
     if (Number.isFinite(minStock)) { params.push(minStock); clauses.push(`current_stock >= $${params.length}`); }
     if (Number.isFinite(maxStock)) { params.push(maxStock); clauses.push(`current_stock <= $${params.length}`); }
@@ -16015,7 +16049,14 @@ app.patch('/api/ims/items/:code', requireAuth, async (req, res) => {
 // Shared create/cancel logic for Inward and Outward — identical apart from
 // `direction`, so both route pairs below just call these.
 async function _imsCreateTxn(direction, body, user) {
-  const itemCode = String(body.itemCode || '').trim();
+  let itemCode = String(body.itemCode || '').trim();
+  // "sku-87" / "SKU87" typed by hand is the catalog's "SKU 87", not a new item
+  // (see _imsCodeKey) — post against the existing code instead of minting a
+  // duplicate stub below.
+  if (itemCode) {
+    const same = await q(`SELECT item_code FROM ims_items WHERE REPLACE(REPLACE(REPLACE(REPLACE(UPPER(item_code),' ',''),'-',''),'_',''),'.','') = $1 LIMIT 1`, [_imsCodeKey(itemCode)]);
+    if (same.length) itemCode = same[0].item_code;
+  }
   const quantity = parseFloat(body.quantity);
   if (!itemCode) throw Object.assign(new Error('itemCode is required'), { status: 400 });
   if (!quantity || quantity <= 0) throw Object.assign(new Error('quantity must be greater than 0'), { status: 400 });
