@@ -57,6 +57,7 @@ window.Pages['company-overview'] = (() => {
   let _misPeriod = 'month'; // 'week' | 'month'
   let _showAllTeam = false;
   let _ship = null;         // /api/shipment-target
+  let _alu = null;   // /api/company-overview/aluminium — { latest, history, sheetUrl } or { error }
   let _shipRx = [];         // reactions
 
   function _isoOffset(iso, days) {
@@ -77,7 +78,14 @@ window.Pages['company-overview'] = (() => {
     try { _data = await Utils.apiFetch('/api/company-overview'); }
     catch (e) { _error = e.message || 'Failed to load'; }
     _render();
-    if (_data) { _loadMis(); _loadShip(); }
+    if (_data) { _loadMis(); _loadShip(); _loadAlu(); }
+  }
+  // Aluminium price tracker — its own call so a slow/unreachable sheet never
+  // holds up the rest of the dashboard.
+  async function _loadAlu() {
+    try { _alu = await Utils.apiFetch('/api/company-overview/aluminium'); }
+    catch (e) { _alu = { error: e.message || 'Could not read the price sheet' }; }
+    _render();
   }
   async function _loadMis() {
     _mis = null; _render();
@@ -112,13 +120,58 @@ window.Pages['company-overview'] = (() => {
     leave: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
     team: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
     target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+    ingot: '<path d="M3 17l3-8h12l3 8z"/><path d="M6 9l2-4h8l2 4"/>',
   };
   // Header icon + tone per card title (23 Nov 2026 look).
   const CARD_IC = { 'Financials': ['money', 'blue'], 'Meetings': ['cal', 'purple'], 'On leave today': ['leave', 'green'],
-    'Team performance (MIS)': ['team', 'amber'], 'Stock': ['stock', 'teal'] };
+    'Team performance (MIS)': ['team', 'amber'], 'Stock': ['stock', 'teal'], 'Aluminium price': ['ingot', 'indigo'] };
   const icon = (k) => '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICON[k] + '</svg>';
 
   /* ── building blocks ─────────────────────────────────────────────────── */
+  // Aluminium ingot price per source (Hindalco / NALCO list price, MCX
+  // futures close), ₹/kg, from the ChatGPT-updated tracker sheet. A fall is
+  // shown green — the company buys aluminium, so cheaper is good news.
+  const ALU_COL = { hindalco: 'var(--ceo-s1)', nalco: 'var(--ceo-s2)', mcx: 'var(--ceo-s3)' };
+  function _aluSpark(points, colour) {
+    if (points.length < 2) return '<div class="ceo-alu-nospark">trend after the next price</div>';
+    const W = 160, H = 38, p = 3;
+    const vals = points.map((x) => x.price);
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+    const xy = points.map((x, i) => [p + (W - 2 * p) * i / (points.length - 1), H - p - (H - 2 * p) * (x.price - lo) / span]);
+    const last = xy[xy.length - 1];
+    return `<svg viewBox="0 0 ${W} ${H}" class="ceo-alu-spark" role="img" aria-label="Price trend">
+      <polyline points="${xy.map((q) => q.map((n) => n.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3" fill="${colour}"/>
+      ${points.map((x, i) => `<rect x="${(xy[i][0] - 6).toFixed(1)}" y="0" width="12" height="${H}" fill="transparent" class="ceo-hit"${tipAttr([dayMon(x.date), '₹' + x.price.toFixed(2) + '/kg'])}/>`).join('')}
+    </svg>`;
+  }
+  function _aluCard() {
+    const right = _alu && _alu.sheetUrl ? `<a class="ceo-link" href="${esc(_alu.sheetUrl)}" target="_blank" rel="noopener">Tracker sheet →</a>` : '';
+    let body;
+    if (!_alu) body = empty('Loading prices…');
+    else if (_alu.error) body = empty('Price sheet not reachable: ' + _alu.error);
+    else if (!_alu.latest.length) body = empty('No prices in the tracker yet.');
+    else {
+      body = `<div class="ceo-alu">${_alu.latest.map((x) => {
+        const key = String(x.source).toLowerCase().replace(/[^a-z]/g, '');
+        const colour = ALU_COL[key] || 'var(--ceo-accent)';
+        const ch = x.change;
+        const chip = ch == null || ch === 0 ? '<span class="ceo-alu-ch">no change</span>'
+          : `<span class="ceo-alu-ch ${ch < 0 ? 'down' : 'up'}">${ch < 0 ? '▼' : '▲'} ₹${Math.abs(ch).toFixed(2)}</span>`;
+        const pts = (_alu.history || []).filter((h) => String(h.source).toLowerCase().replace(/[^a-z]/g, '') === key).slice(-30);
+        return `<div class="ceo-alu-t" style="--alu:${colour};">
+          <div class="ceo-alu-h"><b>${esc(x.source)}</b><small>${esc(x.grade)}</small></div>
+          <div class="ceo-alu-v">₹${x.price.toFixed(2)}<small>/kg</small></div>
+          <div class="ceo-alu-m">${chip}<span>${esc(x.date ? dayMon(x.date) : '')}</span></div>
+          ${_aluSpark(pts, colour)}
+          <div class="ceo-alu-s">${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.status || 'Source')}</a>` : esc(x.status)}</div>
+        </div>`;
+      }).join('')}</div>
+      <p class="ceo-foot">Hindalco / NALCO basic list prices and the MCX futures close — benchmarks, not delivered quotes. Change is against the previous circular / close.</p>`;
+    }
+    return card('Aluminium price', 'Ingot, ₹ per kg · updated daily', right, body, 'ceo-alu-card');
+  }
+
   const card = (title, sub, right, body, extraCls) => `<section class="ceo-card ${extraCls || ''}">
       <header class="ceo-card-h"><div class="ceo-card-t">${CARD_IC[title] ? `<span class="ceo-h-ic t-${CARD_IC[title][1]}">${icon(CARD_IC[title][0])}</span>` : ''}<div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div></div>${right || ''}</header>${body}</section>`;
   const link = (href, text) => `<a class="ceo-link" href="${href}">${text} →</a>`;
@@ -528,10 +581,10 @@ window.Pages['company-overview'] = (() => {
     .ceo { --ceo-surface:#ffffff; --ceo-page:transparent; --ceo-ink:#0b0b0b; --ceo-ink2:#52514e; --ceo-muted:#898781;
       --ceo-grid:#e9e8e3; --ceo-base:#c3c2b7; --ceo-border:rgba(11,11,11,.09); --ceo-hover:#f6f6f3;
       --ceo-s1:#2a78d6; --ceo-s2:#eb6834; --ceo-good:#0ca30c; --ceo-warn:#fab219; --ceo-crit:#d03b3b; --ceo-accent:#2a78d6;
-      --ceo-tone-bg:#eef4fc; font-family:inherit; color:var(--ceo-ink); max-width:none; margin:0; padding:4px 0 40px; }
+      --ceo-s3:#119c8d; --ceo-tone-bg:#eef4fc; font-family:inherit; color:var(--ceo-ink); max-width:none; margin:0; padding:4px 0 40px; }
     :root[data-theme="dark"] .ceo { --ceo-surface:#1a1a19; --ceo-ink:#ffffff; --ceo-ink2:#c3c2b7; --ceo-muted:#898781;
       --ceo-grid:#2c2c2a; --ceo-base:#383835; --ceo-border:rgba(255,255,255,.10); --ceo-hover:#232322;
-      --ceo-s1:#3987e5; --ceo-s2:#d95926; --ceo-accent:#3987e5; --ceo-tone-bg:#1f2a38; }
+      --ceo-s1:#3987e5; --ceo-s2:#d95926; --ceo-s3:#2bbfae; --ceo-accent:#3987e5; --ceo-tone-bg:#1f2a38; }
     .ceo-top { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
     .ceo-top h1 { font-size:22px; font-weight:700; letter-spacing:-.02em; margin:0; color:var(--ceo-ink); }
     .ceo-top p { font-size:13px; color:var(--ceo-ink2); margin:4px 0 0; }
@@ -667,6 +720,18 @@ window.Pages['company-overview'] = (() => {
     .ceo-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:stretch; }
     @media (max-width:1100px) { .ceo-grid-cols > .ceo-col:first-child { grid-column:1 / -1; } }
     @media (max-width:720px) { .ceo-pair { grid-template-columns:minmax(0,1fr); } .ceo-grid-cols > .ceo-col:first-child { grid-column:auto; } }
+    .ceo-alu { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
+    .ceo-alu-t { border:1px solid var(--ceo-border); border-top:3px solid var(--alu); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .ceo-alu-h { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; } .ceo-alu-h b { font-size:13.5px; color:var(--ceo-ink); }
+    .ceo-alu-h small { font-size:11.5px; color:var(--ceo-muted); }
+    .ceo-alu-v { font-size:26px; font-weight:700; letter-spacing:-.02em; color:var(--ceo-ink); line-height:1.15; }
+    .ceo-alu-v small { font-size:13px; font-weight:600; color:var(--ceo-muted); margin-left:2px; }
+    .ceo-alu-m { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--ceo-muted); }
+    .ceo-alu-ch { font-weight:700; padding:1px 7px; border-radius:99px; background:var(--ceo-grid); color:var(--ceo-ink2); }
+    .ceo-alu-ch.down { color:var(--ceo-good); } .ceo-alu-ch.up { color:var(--ceo-crit); }
+    .ceo-alu-spark { width:100%; height:auto; max-height:52px; margin-top:4px; display:block; }
+    .ceo-alu-nospark { height:38px; margin-top:4px; display:flex; align-items:center; font-size:11px; color:var(--ceo-muted); }
+    .ceo-alu-s { font-size:11px; color:var(--ceo-muted); } .ceo-alu-s a { color:var(--ceo-muted); }
     /* Phone (<768px): KPI tiles in a 2-up grid, tighter cards, team table as cards */
     @media (max-width:767px) {
       .ceo { padding:12px 10px 16px; border-radius:16px; }
@@ -721,6 +786,7 @@ window.Pages['company-overview'] = (() => {
     } else {
       const d = _data;
       body = `${_sales(d.finance)}
+        <div style="margin-bottom:16px;">${_aluCard()}</div>
         <div class="ceo-grid" style="margin-bottom:16px;">
           ${_financials(d.finance)}
           ${_shipCard()}

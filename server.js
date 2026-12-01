@@ -17073,6 +17073,47 @@ async function requireCeoDashboard(req, res, next) {
   return res.status(403).json({ error: 'You do not have access to the CEO Dashboard — ask an Admin to tick it in Users → Access' });
 }
 
+// Aluminium price tracker (Saloni, 1 Dec 2026: "add this aluminium price
+// tracker on the CEO dashboard — it updates every day through ChatGPT").
+// Read live from that Google Sheet: 'Latest prices' rows 5+ (Source · Grade ·
+// Date · ₹/kg · Change · Evidence status · Source price · Unit · URL) and
+// 'Price history' (Date · Source · Grade · ₹/kg · Prior · Change · …) for
+// the trend. Cached 15 min — the sheet changes once a day.
+const ALU_PRICE_SHEET_ID = process.env.ALU_PRICE_SHEET_ID || '1ic7xafjieFGjAF29aZlNFxvemLZxH5L-T5pJTD7Rcio';
+let _aluPriceCache = null;
+app.get('/api/company-overview/aluminium', requireAuth, requireCeoDashboard, async (req, res) => {
+  try {
+    if (_aluPriceCache && Date.now() - _aluPriceCache.at < 15 * 60 * 1000 && !req.query.fresh) return res.json(_aluPriceCache.data);
+    const auth = getGoogleAuth();
+    if (!auth) return res.status(500).json({ error: 'Google Sheets is not configured on this server' });
+    const { google } = require('googleapis');
+    const sheets = google.sheets({ version: 'v4', auth });
+    const [latestRes, histRes] = await Promise.all([
+      sheets.spreadsheets.values.get({ spreadsheetId: ALU_PRICE_SHEET_ID, range: `'Latest prices'!A4:I20`, valueRenderOption: 'FORMATTED_VALUE' }),
+      sheets.spreadsheets.values.get({ spreadsheetId: ALU_PRICE_SHEET_ID, range: `'Price history'!A2:J`, valueRenderOption: 'FORMATTED_VALUE' }),
+    ]);
+    const num = (v) => { const n = parseFloat(String(v ?? '').replace(/[,₹\s+]/g, '')); return Number.isFinite(n) ? n : null; };
+    const iso = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '');
+    // The latest block ends at the first blank row (notes follow it).
+    const latest = [];
+    for (const r of (latestRes.data.values || []).slice(1)) {
+      if (!r || !r[0] || num(r[3]) == null) break;
+      latest.push({ source: r[0], grade: r[1] || '', date: iso(r[2]), price: num(r[3]), change: num(r[4]),
+        status: r[5] || '', url: /^https?:\/\//.test(r[8] || '') ? r[8] : '' });
+    }
+    const history = (histRes.data.values || []).slice(1)
+      .map((r) => ({ date: iso(r[0]), source: r[1] || '', price: num(r[3]) }))
+      .filter((h) => h.date && h.source && h.price != null)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const data = { latest, history, sheetUrl: `https://docs.google.com/spreadsheets/d/${ALU_PRICE_SHEET_ID}/edit`, fetchedAt: new Date().toISOString() };
+    _aluPriceCache = { at: Date.now(), data };
+    return res.json(data);
+  } catch (e) {
+    console.error('[company-overview] aluminium prices failed:', e.message);
+    return res.status(500).json({ error: e.message });
+  }
+});
+
 app.get('/api/company-overview', requireAuth, requireCeoDashboard, async (req, res) => {
   try {
     if (_companyOverviewCache && (Date.now() - _companyOverviewCache.at) < COMPANY_OVERVIEW_TTL_MS && !req.query.fresh) {
