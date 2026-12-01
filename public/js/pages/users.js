@@ -97,6 +97,7 @@ window.Pages.users = (() => {
     { cat: 'Export — Documentation', key: 'export-documentation', label: 'Export Documentation' },
 
     { cat: 'Trading Department', key: 'ims-trading',    label: 'IMS Trading' },
+    { cat: 'Trading Department', key: 'trading-docs',   label: 'PO & PI Approval' },
 
     { cat: 'Retail', key: 'retail-new-expense', label: 'New Expense', same: 'retail-dashboard' },
     { cat: 'Retail', key: 'retail-dashboard', label: 'Retail Dashboard' },

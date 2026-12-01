@@ -70,6 +70,7 @@ window.Sidebar = {
     retailsales:  '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
     newexpense:   '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>',
     // Service Management — a wrench, the maintenance mark.
+    tradingdocs:  '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7"/><path d="M14 3v6h6v4"/><path d="M15 19c1.5-2 2.5-2 3 0s1.5 2 3 0"/><path d="M8 13h5M8 17h3"/></svg>',
     quotation:    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="m9 15 2 2 4-4"/></svg>',
     // Board Resolution — a document with a signature stroke.
     boardres:     '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M7 17c1.5-2 2.5-2 3 0s1.5 1 2.5-.5 2 0 3.5.5"/><path d="M8 11h5"/></svg>',
@@ -245,6 +246,9 @@ window.Sidebar = {
     ]},
     { title: 'Trading Department', items: [
       { route: 'ims-trading',     label: 'IMS Trading',     icon: 'imstrading' },
+      // Requisition (PO) to Hindalco + Proforma Invoice: create → Suresh →
+      // Brinda Ma'am, digitally signed PDF (backend/trading-docs.js).
+      { route: 'trading-docs',    label: 'PO & PI Approval', icon: 'tradingdocs' },
     ]},
     // Retail — the shop-side books.
     { title: 'Retail', items: [

@@ -9,6 +9,7 @@ window.Topbar = {
     'mis':          'MIS Report',
     'mis-finance':  'MIS Financials',
     'board-resolution': 'Board Resolution',
+    'trading-docs': 'PO & PI Approval',
     'retail-sales': 'Daily Report (Tally)',
     'retail-creditors': 'Creditor List',
     'retail-shop-report': 'Shop Daily Report',

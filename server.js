@@ -472,6 +472,11 @@ SCHEMA.push(...QA_SCHEMA);
 // copy. See backend/board-resolution.js.
 const { BR_SCHEMA, mountBoardResolution } = require('./backend/board-resolution.js');
 SCHEMA.push(...BR_SCHEMA);
+// Trading PO (Requisition Extrusion) & PI: create → Suresh approves → Brinda
+// Ma'am final approval, with digital signatures on the PDF. See
+// backend/trading-docs.js.
+const { TDOC_SCHEMA, mountTradingDocs } = require('./backend/trading-docs.js');
+SCHEMA.push(...TDOC_SCHEMA);
 // Hiring FMS: job request → agencies → CVs → interview → offer approval →
 // candidate answer → onboarding checklist; plus the exit formality. See
 // backend/hiring.js.
@@ -7070,6 +7075,24 @@ mountBoardResolution(app, {
     if (isSuperAdmin(user) || rolesOf(user).includes('Admin')) return true;
     const perms = await getUserPermissions(user?.id);
     return !!(perms && Array.isArray(perms.grants) && perms.grants.includes('board-resolution'));
+  },
+});
+
+// ── Trading PO & PI Approval routes ───────────────────────────────────────────
+// Everything under /api/trading-docs/ plus /tdoc-action (approve / reject from
+// the mail) and /tdoc-verify (public check of a signed copy). Page users = the
+// 'trading-docs' page (same rule as any Trading page); approvers come from the
+// page's own Settings. See backend/trading-docs.js.
+mountTradingDocs(app, {
+  q, pool, ensureSchema, requireAuth, withSeqId, getMailer, notifyAddressFor,
+  istToday, appOrigin: APP_ORIGIN, useDb: USE_DB, isAdminUser, secret: SESSION_SECRET,
+  tokenFor: leaveTokenFor, readToken: readLeaveToken, actionPage: _leaveActionPage,
+  // Mirrors Sidebar.canAccess for an ordinary (not adminOnly) page.
+  canOpenPage: async (user) => {
+    if (isSuperAdmin(user)) return true;
+    const perms = await getUserPermissions(user?.id);
+    if (!perms || !perms.pages) return true;
+    return perms.pages.includes('trading-docs');
   },
 });
 
