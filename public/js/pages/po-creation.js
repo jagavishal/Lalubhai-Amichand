@@ -166,8 +166,12 @@ window.Pages['po-creation'] = (() => {
   // different quantity at PO time than the PR estimated. Item Code stays
   // locked — that one is meant to track back to exactly what the PR
   // approved; everything else the PR filled locks the same way as before.
+  // GST too (Khurshid, 2 Dec 2026, PO505: "PO me GST edit karne ka option
+  // nahi hai — item pehli baar buy kiya, PR banate samay GST nahi dala tha"):
+  // a first-time item's PR often has no tax, and the rate is only known once
+  // the vendor quotes — ENR PO's Tax % was already editable for this reason.
   const PO_ONLY_ITEM_FIELDS = {
-    PurchaseOrder: ['hsnCode', 'unitPrice', 'qty'],
+    PurchaseOrder: ['hsnCode', 'unitPrice', 'qty', 'gst'],
     'ENR PO': ['customerCodeRef', 'barcode', 'taxPercent', 'rate', 'stickerQty'],
     'Diamond PO': ['boxRate', 'plateRate', 'boxQty', 'plateQty'],
   };
