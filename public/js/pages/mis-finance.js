@@ -866,15 +866,20 @@ window.Pages['mis-finance'] = (() => {
     const inp = (attr, v, w = 92) => `<input ${attr} value="${v == null ? '' : v}" inputmode="decimal" style="width:${w}px;padding:4px 6px;border:1px solid #c7d2fe;border-radius:6px;font-size:12px;text-align:right;background:#eef2ff;" />`;
     const M = STK.months;
     const row = (label, f, cls = '') => `<tr class="${cls}"><td>${label}</td>${M.map((m) => `<td>${f(m)}</td>`).join('')}</tr>`;
+    // ₹ ÷ Kgs — the rate per kg of each block (Jayesh, 2 Dec 2026).
+    const rate = (x) => (x && Number(x.qty) ? Number(x.amt) / Number(x.qty) : null);
     const table = `<table class="mf-tbl mf-pf"><thead><tr><th>Particulars</th>${ANN_MON.map((m) => `<th>${m}</th>`).join('')}</tr></thead><tbody>
       ${row('Opening Stock (Kgs)', (m) => nf(m.open && m.open.qty))}
       ${row('Opening Stock (₹)', (m) => nf(m.open && m.open.amt))}
+      ${row('Opening Stock Rate per KG', (m) => nf(rate(m.open)), 'memo')}
       ${row('Purchases (Kgs)', (m) => nf(m.purch.qty), 'memo')}
       ${row('Purchases (₹)', (m) => nf(m.purch.amt), 'memo')}
+      ${row('Purchase Stock Rate per KG', (m) => nf(rate(m.purch)), 'memo')}
       ${row('Sales (Kgs)', (m) => nf(m.sales.qty), 'memo')}
       ${row('Sales (₹)', (m) => nf(m.sales.amt), 'memo')}
+      ${row('Sales Stock Rate per KG', (m) => nf(rate(m.sales)), 'memo')}
       ${row('Closing Stock (Kgs)', (m) => nf(m.close && m.close.qty))}
-      ${row('Rate / kg', (m) => nf(m.close && m.close.rate), 'memo')}
+      ${row('Closing Stock Rate per KG', (m) => nf(m.close && (m.close.rate != null ? m.close.rate : rate(m.close))), 'memo')}
       ${row('<b>Closing Stock (₹)</b>', (m) => (m.close ? '<b>' + nf(m.close.amt) + '</b>' : ''), 'G')}
       <tr class="sec"><td colspan="13">Closing typed for a month <span style="font-weight:500;color:#64748b;font-size:11px;">— used instead of the working above (Retail: type each month's closing here)</span></td></tr>
       ${row('Closing ₹ (typed)', (m) => inp(`data-stkc="${m.month}|close_amt"`, m.typed.close_amt, 88))}
