@@ -101,6 +101,7 @@ window.Pages['hr-payroll'] = (() => {
     const preview = _run.preview;
     const run = _run.run;
     const finalised = run?.status === 'finalised';
+    const sent = run?.status === 'sent';
     const slips = _run.slips || [];
     const t = totals(slips);
     const missing = slips.filter((s) => /No salary structure/i.test(s.note || '')).length;
@@ -111,21 +112,33 @@ window.Pages['hr-payroll'] = (() => {
            <b>Preview only — nothing has been saved.</b> These are the figures a run would produce right now, from the
            salary structures in force and the attendance and leave marked so far. Finish marking the month, then Generate.
          </div>`
+      : sent
+        ? `<div style="background:#eef2ff;border:1px solid #a5b4fc;border-radius:11px;padding:13px 15px;margin-bottom:14px;
+             font-size:12.5px;color:#3730a3;line-height:1.6;">
+             <b>Sent for approval${run.sent_at ? ' on ' + H.fmtDate(run.sent_at) : ''}</b> to ${H.esc(run.sent_to || '')}. The salary sheet
+             (without Management) went by mail with Approve / Send back buttons; approving finalises the month and releases the slips.
+             Regenerating or editing a slip now withdraws it — send again after.
+           </div>`
       : (finalised
         ? `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:11px;padding:13px 15px;margin-bottom:14px;
              font-size:12.5px;color:#15803d;">
-             <b>Finalised${run.finalised_at ? ' on ' + H.fmtDate(run.finalised_at) : ''}.</b> The figures are locked and the
+             <b>${run.approved_by ? 'Approved by ' + H.esc(run.approved_by) + ' — finalised' : 'Finalised'}${run.finalised_at ? ' on ' + H.fmtDate(run.finalised_at) : ''}.</b> The figures are locked and the
              slips are available to staff. Only the owner account can reopen this month.
            </div>`
         : `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:11px;padding:13px 15px;margin-bottom:14px;
              font-size:12.5px;color:#92400e;">
-             <b>Draft.</b> Figures can still be edited or regenerated. Staff cannot see their slips until this month is finalised.
+             <b>Draft.</b> Figures can still be edited or regenerated. When the sheet is right, <b>Send for Approval</b> — staff see their slips once the approver approves.
+             ${run?.decision_note ? `<div style="margin-top:6px;color:#b91c1c;"><b>${H.esc(run.decision_note)}</b></div>` : ''}
            </div>`);
 
     const buttons = `
       ${!finalised ? `<button id="hrp-generate" class="btn-primary btn-sm" ${_busy ? 'disabled' : ''}>
         ${_busy ? 'Working…' : (preview ? 'Generate Payroll' : 'Regenerate')}</button>` : ''}
-      ${!preview && !finalised ? '<button id="hrp-finalise" class="btn-success btn-sm">Finalise Month</button>' : ''}
+      ${!preview && !finalised ? `<button id="hrp-send" class="btn-success btn-sm">${sent ? 'Send Again' : 'Send for Approval'}</button>` : ''}
+      ${!preview && !finalised && H.isOwner() ? '<button id="hrp-finalise" class="btn-secondary btn-sm" title="Owner only — without the approval mail">Finalise directly</button>' : ''}
+      ${!preview ? `<a class="btn-secondary btn-sm" style="text-decoration:none;" href="/api/hr/payroll/sheet.xlsx?month=${_month}&year=${_year}">Salary Sheet (Excel)</a>
+        <a class="btn-secondary btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="/api/hr/payroll/sheet.html?month=${_month}&year=${_year}">Salary Sheet (PDF)</a>` : ''}
+      <button id="hrp-approvers" class="btn-ghost btn-sm" title="Who gets the salary sheet for approval">Approver</button>
       ${finalised && H.isOwner() ? '<button id="hrp-reopen" class="btn-secondary btn-sm">Reopen</button>' : ''}
       ${!preview ? '<button id="hrp-bank" class="btn-secondary btn-sm">Bank Sheet</button>' : ''}
       <button id="hrp-export" class="btn-secondary btn-sm">Export CSV</button>`;
@@ -236,6 +249,8 @@ window.Pages['hr-payroll'] = (() => {
     on('hrp-year', 'change', (e) => { _year = Number(e.target.value); reload(); });
     on('hrp-generate', 'click', generate);
     on('hrp-finalise', 'click', finalise);
+    on('hrp-send', 'click', sendApproval);
+    on('hrp-approvers', 'click', () => editApprovers().catch(H.fail));
     on('hrp-reopen', 'click', reopen);
     on('hrp-bank', 'click', bankSheet);
     on('hrp-export', 'click', exportRegister);
@@ -271,6 +286,39 @@ window.Pages['hr-payroll'] = (() => {
     } catch (e) { H.fail(e); }
     _busy = false;
     render();
+  }
+
+  /* Payroll approval (2 Dec 2026): the sheet without Management goes to the
+     approver by mail; their Approve finalises the month. */
+  async function editApprovers() {
+    const cur = await H.api('/api/hr/payroll/approvers');
+    H.openModal({
+      id: 'hrp-appr', width: 480, title: 'Payroll approver',
+      subtitle: 'The salary sheet goes to these emails for approval',
+      bodyHTML: H.textarea('hrp-appr-list', 'Approver email(s)', (cur.approvers || []).join(', '), { hint: 'One or more, separated by commas' }),
+      confirmText: 'Save',
+      onConfirm: async () => {
+        await H.post('/api/hr/payroll/approvers', { approvers: H.val('hrp-appr-list') });
+        H.closeModal('hrp-appr'); H.toast('Approver saved');
+      },
+    });
+  }
+
+  async function sendApproval() {
+    const cur = await H.api('/api/hr/payroll/approvers').catch(() => ({ approvers: [] }));
+    if (!(cur.approvers || []).length) { H.toast('Add the approver\'s email first', 'error'); return editApprovers(); }
+    const ok = await Utils.showConfirm(
+      `The ${H.MONTHS[_month - 1]} ${_year} salary sheet (without Management) goes by mail to ${cur.approvers.join(', ')} with Approve / Send back buttons. `
+      + 'When they approve, the month is finalised and staff can see their slips.',
+      { title: 'Send for Approval', confirmText: 'Send' });
+    if (!ok) return;
+    try {
+      const r = await H.post('/api/hr/payroll/send-approval', { month: _month, year: _year });
+      H.toast(`Sent to ${r.sentTo.join(', ')}${r.failed.length ? ' · could not mail ' + r.failed.join(', ') : ''}`, r.failed.length ? 'warning' : 'success');
+      _runs = [];
+      await loadRun();
+      render();
+    } catch (e) { H.fail(e); }
   }
 
   async function finalise() {

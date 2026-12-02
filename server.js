@@ -467,6 +467,9 @@ SCHEMA.push(...AMC_SCHEMA);
 // Admin forwards to Accounts → payments. Routes mounted further down (search
 // "mountQuotationApproval"). See backend/quotation-approval.js.
 const { QA_SCHEMA, mountQuotationApproval } = require('./backend/quotation-approval.js');
+// Payroll approval — salary sheet mailed to the approver; Approve finalises (2 Dec 2026).
+const { PAYROLL_APPROVAL_SCHEMA, mountPayrollApproval } = require('./backend/payroll-approval.js');
+SCHEMA.push(...PAYROLL_APPROVAL_SCHEMA);
 SCHEMA.push(...QA_SCHEMA);
 // Board Resolution: request → CS drafts → Director approves (loop) → signed
 // copy. See backend/board-resolution.js.
@@ -7048,6 +7051,11 @@ mountAmc(app, {
 // approve-from-mail page). Admins = whoever can open the 'quotation-approval'
 // page (Admin/HOD, or a Users → Access grant); Directors and Accounts come from
 // the page's own Settings. See backend/quotation-approval.js.
+mountPayrollApproval(app, {
+  q, pool, ensureSchema, requireAuth, requireAdmin, getMailer, appOrigin: APP_ORIGIN, escHtml,
+  tokenFor: leaveTokenFor, readToken: readLeaveToken, actionPage: _leaveActionPage,
+});
+
 mountQuotationApproval(app, {
   q, pool, ensureSchema, requireAuth, withSeqId, getMailer, notifyAddressFor,
   istToday, appOrigin: APP_ORIGIN, useDb: USE_DB, isAdminUser,

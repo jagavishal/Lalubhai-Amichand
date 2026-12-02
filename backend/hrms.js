@@ -3758,7 +3758,8 @@ function mountHrms(app, ctx) {
               [runId, month, year, req.session?.user?.name || ''],
             );
           } else {
-            await c.query(`UPDATE hr_payroll_runs SET generated_at = NOW(), generated_by = $1 WHERE id = $2`,
+            // Back to draft if it had been sent for approval — the mailed figures are gone.
+            await c.query(`UPDATE hr_payroll_runs SET generated_at = NOW(), generated_by = $1, status = 'draft' WHERE id = $2`,
               [req.session?.user?.name || '', runId]);
           }
           // A regenerate is a clean rebuild: rows for people no longer in the
@@ -3786,7 +3787,7 @@ function mountHrms(app, ctx) {
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 
-    app.post('/api/hr/payroll/finalise', requireAuth, requireAdmin, hrReady, async (req, res) => {
+    app.post('/api/hr/payroll/finalise', requireAuth, requireSuperAdmin, hrReady, async (req, res) => {
       try {
         const year = Number(req.body?.year), month = Number(req.body?.month);
         const run = (await q(`SELECT * FROM hr_payroll_runs WHERE year = $1 AND month = $2`, [year, month]))[0];
@@ -3817,6 +3818,8 @@ function mountHrms(app, ctx) {
         if (!slip) return res.status(404).json({ error: 'Payslip not found' });
         const run = (await q(`SELECT * FROM hr_payroll_runs WHERE id = $1`, [slip.run_id]))[0];
         if (run?.status === 'finalised') return res.status(409).json({ error: 'This month is finalised — reopen it to edit.' });
+        // An edit after sending for approval withdraws it — send again.
+        if (run?.status === 'sent') await pool.query(`UPDATE hr_payroll_runs SET status = 'draft' WHERE id = $1`, [run.id]);
 
         const merged = { ...slip };
         for (const k of [...EARNINGS.map((e) => e.key), ...DEDUCTIONS.map((d) => d.key), 'lop_days', 'note']) {
