@@ -2953,7 +2953,7 @@ window.Pages['proforma-invoice'] = (() => {
       h.cha = document.getElementById('pl-cha').value;
       h.productCategory = document.getElementById('pl-category').value;
     }
-    document.querySelectorAll('#pl-lines-tbody .pl-line-row').forEach(row => {
+    document.querySelectorAll('#pl-lines-tbody .pl-line-row, #pl-lines-tbody .pl-line-removed').forEach(row => {
       const key = row.dataset.key;
       const v = _plNew.values[key] || (_plNew.values[key] = { auto: {} });
       row.querySelectorAll('[data-field]').forEach(el => { v[el.dataset.field] = el.value; });
@@ -3123,7 +3123,7 @@ window.Pages['proforma-invoice'] = (() => {
   // row and squeezed Description into a wrapped sliver, while the inputs
   // (width:100%) collapsed — the "alignment" complaint of 19 Nov.
   const _PL_LINE_COLS = [
-    { label: 'Move', kind: 'move', w: 50, al: 'center' },
+    { label: 'Move', kind: 'move', w: 74, al: 'center' },
     { label: 'Order No.', kind: 'ro', w: 112 },
     { label: 'Item Code', kind: 'ro', w: 130 },
     { label: 'Description', kind: 'ro', w: 210 },
@@ -3168,6 +3168,10 @@ window.Pages['proforma-invoice'] = (() => {
     entries.sort((a, b) => rank(a) - rank(b));
     _plNew.order = entries.map(e => e.key);
     const mvBtn = 'display:block;width:22px;height:16px;line-height:14px;padding:0;margin:0 auto;border:1px solid #e2e8f0;border-radius:4px;background:#fff;color:#64748b;font-size:9px;cursor:pointer;';
+    // A row removed with ✕ (2 Dec 2026: "item row deletion ka option") stays in
+    // the DOM hidden, under another class — so it is not saved, counted or
+    // numbered — and Restore brings it back with what was typed in it.
+    const removed = new Set(_plNew.removed || []);
     entries.forEach(({ o, line }) => {
       // A line with nothing left is shown, greyed and locked — seeing that it
       // is done is more useful than wondering where it went.
@@ -3182,7 +3186,8 @@ window.Pages['proforma-invoice'] = (() => {
         : _plSeedValues(line));
       const cell = (f, extra) => '<td style="padding:3px 4px;vertical-align:top;"><input type="text" data-field="' + f + '" value="' + esc(v[f] == null ? '' : v[f]) + '"'
         + (done ? ' disabled' : '') + (extra || '') + ' style="' + _cellInput + 'font-size:11.5px;padding:5px 6px;text-align:' + (_PL_COL_BY_FIELD[f].al || 'left') + ';' + (done ? 'background:#f8fafc;color:#cbd5e1;' : '') + '" /></td>';
-      rows.push('<tr class="pl-line-row" data-key="' + esc(key) + '" data-order="' + esc(o.orderNo) + '" data-line="' + line.lineIdx + '" data-balance="' + line.balanceQty + '" style="border-bottom:1px solid #f1f5f9;' + (done ? 'opacity:.55;' : '') + '">'
+      const gone = removed.has(key);
+      rows.push('<tr class="' + (gone ? 'pl-line-removed' : 'pl-line-row') + '" data-key="' + esc(key) + '" data-order="' + esc(o.orderNo) + '" data-line="' + line.lineIdx + '" data-balance="' + line.balanceQty + '" style="border-bottom:1px solid #f1f5f9;' + (done ? 'opacity:.55;' : '') + (gone ? 'display:none;' : '') + '">'
         // The buyer's own order no. and item code (Saif Plus "001-0243")
         // ride under ours — the printed sheet carries both in ORDER NO. /
         // BUYER CODE, and the packer matches cartons by them.
@@ -3191,7 +3196,9 @@ window.Pages['proforma-invoice'] = (() => {
           + '<span style="display:inline-block;vertical-align:middle;">'
             + '<button type="button" data-move="up" title="Move up" style="' + mvBtn + 'margin-bottom:2px;">▲</button>'
             + '<button type="button" data-move="down" title="Move down" style="' + mvBtn + '">▼</button>'
-          + '</span></td>'
+          + '</span>'
+          + '<button type="button" data-del="1" title="Remove this line from the packing list" style="display:inline-block;vertical-align:middle;margin-left:4px;width:22px;height:22px;line-height:20px;padding:0;border:1px solid #fecaca;border-radius:5px;background:#fef2f2;color:#dc2626;font-size:12px;font-weight:700;cursor:pointer;">✕</button>'
+          + '</td>'
         + '<td style="' + ro + 'font-weight:600;color:#475569;">' + esc(o.orderNo)
           + (o.buyerOrderNo ? '<div style="font-weight:500;font-size:10.5px;color:#64748b;margin-top:2px;">Buyer: ' + esc(o.buyerOrderNo) + '</div>' : '') + '</td>'
         + '<td style="' + wrap + '">' + esc(line.modelNo)
@@ -3216,7 +3223,10 @@ window.Pages['proforma-invoice'] = (() => {
         + '<td class="pl-per-pcs" style="' + calc + '">—</td>'
       + '</tr>');
     });
-    return '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
+    return '<div id="pl-removed-bar" style="' + (removed.size ? '' : 'display:none;') + 'margin-bottom:8px;padding:7px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#991b1b;">'
+        + '<span id="pl-removed-n">' + removed.size + '</span> line(s) removed — not on this packing list. '
+        + '<button type="button" id="pl-restore" style="margin-left:6px;border:0;background:none;color:#1d4ed8;font-weight:700;cursor:pointer;text-decoration:underline;font-size:12px;">Restore</button></div>'
+      + '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
       + '<table style="width:100%;border-collapse:collapse;table-layout:fixed;min-width:' + _PL_LINE_COLS.reduce((s, c) => s + c.w, 0) + 'px;">'
         + '<colgroup>' + _PL_LINE_COLS.map(c => '<col style="width:' + c.w + 'px;">').join('') + '</colgroup>'
         + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
@@ -3339,6 +3349,18 @@ window.Pages['proforma-invoice'] = (() => {
   function _plBindForm() {
     document.getElementById('pl-form-cancel').addEventListener('click', _plCancelForm);
     document.getElementById('pl-form').addEventListener('submit', _plSubmit);
+    // Enter in a box must not save the list (2 Dec 2026: "auto save ho raha hai,
+    // nahi hona chahiye") — the browser submits a form on Enter, so a packer
+    // typing cartons and pressing Enter raised the packing list. Enter now
+    // moves to the next box; only the Create / Save button saves.
+    document.getElementById('pl-form').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'BUTTON') return;
+      e.preventDefault();
+      const boxes = Array.from(document.querySelectorAll('#pl-form input:not([type=hidden]):not([disabled]):not([type=checkbox]), #pl-form select'))
+        .filter(el => el.offsetParent !== null);
+      const next = boxes[boxes.indexOf(e.target) + 1];
+      if (next) { next.focus(); if (next.select) next.select(); }
+    });
     _plBindOrderPicker();
 
     const tbody = document.getElementById('pl-lines-tbody');
@@ -3358,7 +3380,23 @@ window.Pages['proforma-invoice'] = (() => {
         _plNew.order = Array.from(tbody.querySelectorAll('.pl-line-row')).map(r => r.dataset.key);
         _plRecalc();
       };
+      const removedBar = () => {
+        const n = (_plNew.removed || []).length;
+        const bar = document.getElementById('pl-removed-bar');
+        if (bar) { bar.style.display = n ? '' : 'none'; document.getElementById('pl-removed-n').textContent = n; }
+      };
       tbody.addEventListener('click', (e) => {
+        const del = e.target.closest('[data-del]');
+        if (del) {
+          const row = del.closest('.pl-line-row');
+          if (!row) return;
+          row.className = 'pl-line-removed';
+          row.style.display = 'none';
+          _plNew.removed = Array.from(new Set([...(_plNew.removed || []), row.dataset.key]));
+          removedBar();
+          syncOrder();
+          return;
+        }
         const btn = e.target.closest('[data-move]');
         if (!btn) return;
         const row = btn.closest('.pl-line-row');
@@ -3394,6 +3432,12 @@ window.Pages['proforma-invoice'] = (() => {
         tbody.insertBefore(dragRow, (e.clientY - r.top) > r.height / 2 ? over.nextElementSibling : over);
       });
       tbody.addEventListener('drop', (e) => { if (dragRow) e.preventDefault(); });
+      document.getElementById('pl-restore')?.addEventListener('click', () => {
+        tbody.querySelectorAll('.pl-line-removed').forEach(r => { r.className = 'pl-line-row'; r.style.display = ''; });
+        _plNew.removed = [];
+        removedBar();
+        syncOrder();
+      });
       tbody.addEventListener('dragend', () => {
         if (!dragRow) return;
         dragRow.draggable = false;
@@ -3438,6 +3482,9 @@ window.Pages['proforma-invoice'] = (() => {
   async function _plSubmit(e) {
     e.preventDefault();
     if (_plSaving) return;
+    // Saved only by the button itself — never by an implicit (Enter) submit.
+    if (e.submitter && e.submitter.id !== 'pl-submit-btn') return;
+    if (!e.submitter && document.activeElement && document.activeElement.id !== 'pl-submit-btn') return;
     const btn = document.getElementById('pl-submit-btn');
     const plDate = document.getElementById('pl-date').value;
     if (!plDate) { Utils.showToast('Date is required', 'error'); return; }
