@@ -14522,12 +14522,19 @@ async function _plFillBuyerOrderNos(sheets, orders) {
 // an order's status after a cancel or a delete come out right.
 function _plPackedByLine(packingLists, exceptPlNo) {
   const packed = new Map();
+  // Which packing lists hold each line — shown on a line that is fully packed,
+  // so the packer knows which list to revise (2 Dec 2026).
+  packed.lists = new Map();
   packingLists.forEach(pl => {
     if (pl.status === 'Cancelled') return;
     if (exceptPlNo && pl.plNo === String(exceptPlNo).trim()) return;
     ((pl.form && pl.form.items) || []).forEach(it => {
       const key = _plLineKey(it.orderNo, it.lineIdx);
       packed.set(key, (packed.get(key) || 0) + _plNum(it.packedQty));
+      if (_plNum(it.packedQty) > 0) {
+        if (!packed.lists.has(key)) packed.lists.set(key, new Set());
+        packed.lists.get(key).add(pl.plNo);
+      }
     });
   });
   return packed;
@@ -14585,6 +14592,7 @@ function _plOrderLines(order, packed, barcodeOf) {
       clientCode: String(it.clientCode || ''),
       size: String(it.size || ''), swg: String(it.swg || ''), packing: String(it.packing || ''),
       orderedQty, packedQty,
+      packedIn: Array.from((packed.lists && packed.lists.get(_plLineKey(order.orderNo, i))) || []),
       balanceQty: Math.max(0, orderedQty - packedQty),
       orderCartons, orderCbm, orderWeight,
       // Starting points for the packing form, not figures anyone has to trust:

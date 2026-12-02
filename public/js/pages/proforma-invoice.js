@@ -3172,7 +3172,11 @@ window.Pages['proforma-invoice'] = (() => {
     // the DOM hidden, under another class — so it is not saved, counted or
     // numbered — and Restore brings it back with what was typed in it.
     const removed = new Set(_plNew.removed || []);
+    // Lines already fully packed on other lists are hidden unless asked for
+    // (2 Dec 2026: a 30-line order showed 26 locked rows to scroll past).
+    const doneCount = entries.filter(e => e.line.balanceQty <= 0).length;
     entries.forEach(({ o, line }) => {
+      if (line.balanceQty <= 0 && !_plNew.showDone) return;
       // A line with nothing left is shown, greyed and locked — seeing that it
       // is done is more useful than wondering where it went.
       const done = line.balanceQty <= 0;
@@ -3209,7 +3213,8 @@ window.Pages['proforma-invoice'] = (() => {
         + cell('barcode')
         + '<td class="pl-carton-no" style="' + calc + 'text-align:center;">—</td>'
         + '<td style="' + ro + 'text-align:right;color:#64748b;">' + esc(line.orderedQty) + '</td>'
-        + '<td style="' + ro + 'text-align:right;color:' + (line.packedQty ? '#b45309' : '#cbd5e1') + ';">' + esc(line.packedQty || 0) + '</td>'
+        + '<td style="' + ro + 'text-align:right;color:' + (line.packedQty ? '#b45309' : '#cbd5e1') + ';">' + esc(line.packedQty || 0)
+          + (done && (line.packedIn || []).length ? '<div style="font-size:9.5px;color:#64748b;white-space:normal;text-align:right;margin-top:2px;" title="Fully packed on this packing list — revise that one to change it">in ' + esc(line.packedIn.join(', ')) + '</div>' : '') + '</td>'
         + '<td style="' + ro + 'text-align:right;font-weight:700;color:' + (done ? '#94a3b8' : '#15803d') + ';">' + esc(line.balanceQty) + '</td>'
         + cell('cartons')
         + cell('perCarton')
@@ -3223,7 +3228,10 @@ window.Pages['proforma-invoice'] = (() => {
         + '<td class="pl-per-pcs" style="' + calc + '">—</td>'
       + '</tr>');
     });
-    return '<div id="pl-removed-bar" style="' + (removed.size ? '' : 'display:none;') + 'margin-bottom:8px;padding:7px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#991b1b;">'
+    return (doneCount ? '<div style="margin-bottom:8px;padding:7px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;">'
+        + doneCount + ' line(s) are already fully packed on other packing lists' + (_plNew.showDone ? ' — shown greyed and locked (revise that list to change them).' : ' and are hidden.')
+        + ' <button type="button" id="pl-toggle-done" style="margin-left:6px;border:0;background:none;color:#1d4ed8;font-weight:700;cursor:pointer;text-decoration:underline;font-size:12px;">' + (_plNew.showDone ? 'Hide them' : 'Show them') + '</button></div>' : '')
+      + '<div id="pl-removed-bar" style="' + (removed.size ? '' : 'display:none;') + 'margin-bottom:8px;padding:7px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#991b1b;">'
         + '<span id="pl-removed-n">' + removed.size + '</span> line(s) removed — not on this packing list. '
         + '<button type="button" id="pl-restore" style="margin-left:6px;border:0;background:none;color:#1d4ed8;font-weight:700;cursor:pointer;text-decoration:underline;font-size:12px;">Restore</button></div>'
       + '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
@@ -3432,6 +3440,11 @@ window.Pages['proforma-invoice'] = (() => {
         tbody.insertBefore(dragRow, (e.clientY - r.top) > r.height / 2 ? over.nextElementSibling : over);
       });
       tbody.addEventListener('drop', (e) => { if (dragRow) e.preventDefault(); });
+      document.getElementById('pl-toggle-done')?.addEventListener('click', () => {
+        _plHarvest();
+        _plNew.showDone = !_plNew.showDone;
+        renderPage();
+      });
       document.getElementById('pl-restore')?.addEventListener('click', () => {
         tbody.querySelectorAll('.pl-line-removed').forEach(r => { r.className = 'pl-line-row'; r.style.display = ''; });
         _plNew.removed = [];
