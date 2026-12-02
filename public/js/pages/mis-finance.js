@@ -869,12 +869,12 @@ window.Pages['mis-finance'] = (() => {
     const table = `<table class="mf-tbl mf-pf"><thead><tr><th>Particulars</th>${ANN_MON.map((m) => `<th>${m}</th>`).join('')}</tr></thead><tbody>
       ${row('Opening Stock (Kgs)', (m) => nf(m.open && m.open.qty))}
       ${row('Opening Stock (₹)', (m) => nf(m.open && m.open.amt))}
-      ${row('Purchases (Kgs)', (m) => nf(m.purch.qty, 2), 'memo')}
+      ${row('Purchases (Kgs)', (m) => nf(m.purch.qty), 'memo')}
       ${row('Purchases (₹)', (m) => nf(m.purch.amt), 'memo')}
-      ${row('Sales (Kgs)', (m) => nf(m.sales.qty, 2), 'memo')}
+      ${row('Sales (Kgs)', (m) => nf(m.sales.qty), 'memo')}
       ${row('Sales (₹)', (m) => nf(m.sales.amt), 'memo')}
       ${row('Closing Stock (Kgs)', (m) => nf(m.close && m.close.qty))}
-      ${row('Rate / kg', (m) => nf(m.close && m.close.rate, 2), 'memo')}
+      ${row('Rate / kg', (m) => nf(m.close && m.close.rate), 'memo')}
       ${row('<b>Closing Stock (₹)</b>', (m) => (m.close ? '<b>' + nf(m.close.amt) + '</b>' : ''), 'G')}
       <tr class="sec"><td colspan="13">Closing typed for a month <span style="font-weight:500;color:#64748b;font-size:11px;">— used instead of the working above (Retail: type each month's closing here)</span></td></tr>
       ${row('Closing ₹ (typed)', (m) => inp(`data-stkc="${m.month}|close_amt"`, m.typed.close_amt, 88))}
