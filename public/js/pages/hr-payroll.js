@@ -139,6 +139,7 @@ window.Pages['hr-payroll'] = (() => {
       ${!preview ? `<a class="btn-secondary btn-sm" style="text-decoration:none;" href="/api/hr/payroll/sheet.xlsx?month=${_month}&year=${_year}">Salary Sheet (Excel)</a>
         <a class="btn-secondary btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="/api/hr/payroll/sheet.html?month=${_month}&year=${_year}">Salary Sheet (PDF)</a>` : ''}
       <button id="hrp-approvers" class="btn-ghost btn-sm" title="Who gets the salary sheet for approval">Approver</button>
+      ${!finalised ? '<button id="hrp-salup" class="btn-ghost btn-sm" title="Update many salary structures from one Excel">Upload Salary Structure</button>' : ''}
       ${finalised && H.isOwner() ? '<button id="hrp-reopen" class="btn-secondary btn-sm">Reopen</button>' : ''}
       ${!preview ? '<button id="hrp-bank" class="btn-secondary btn-sm">Bank Sheet</button>' : ''}
       <button id="hrp-export" class="btn-secondary btn-sm">Export CSV</button>`;
@@ -251,6 +252,7 @@ window.Pages['hr-payroll'] = (() => {
     on('hrp-finalise', 'click', finalise);
     on('hrp-send', 'click', sendApproval);
     on('hrp-approvers', 'click', () => editApprovers().catch(H.fail));
+    on('hrp-salup', 'click', salaryUpload);
     on('hrp-reopen', 'click', reopen);
     on('hrp-bank', 'click', bankSheet);
     on('hrp-export', 'click', exportRegister);
@@ -300,6 +302,58 @@ window.Pages['hr-payroll'] = (() => {
       onConfirm: async () => {
         await H.post('/api/hr/payroll/approvers', { approvers: H.val('hrp-appr-list') });
         H.closeModal('hrp-appr'); H.toast('Approver saved');
+      },
+    });
+  }
+
+  /* Salary structures from an Excel (Name, Basic, HRA, … PT, PF) — preview
+     the matches, then save them as new structures from the chosen date. */
+  function salaryUpload() {
+    let sheet = null, fileName = '';
+    const first = `${_year}-${String(_month).padStart(2, '0')}-01`;
+    const box = (html, tone) => `<div style="background:${tone === 'bad' ? '#fef2f2' : '#eff6ff'};border:1px solid ${tone === 'bad' ? '#fecaca' : '#bfdbfe'};color:${tone === 'bad' ? '#991b1b' : '#1e3a8a'};border-radius:10px;padding:9px 12px;font-size:12.5px;margin-top:10px;">${html}</div>`;
+    const preview = async () => {
+      const out = document.getElementById('hrp-su-prev');
+      if (!sheet) return;
+      out.innerHTML = H.spinner();
+      try {
+        const p = await H.post('/api/hr/salary-structure/import', { sheet, effective_from: H.val('hrp-su-date') });
+        const miss = p.rows.filter((r) => !r.employeeId);
+        out.innerHTML = box(`<b>${p.rows.length}</b> people · <b>${p.rows.length - miss.length}</b> matched to the Employee Master · columns read: ${p.columns.join(', ')}`)
+          + (miss.length ? box(`Not found in the Employee Master (left out): <b>${miss.map((r) => H.esc(r.name)).join(', ')}</b>`, 'bad') : '')
+          + `<div style="max-height:46vh;overflow:auto;margin-top:10px;border:1px solid #e2e8f0;border-radius:10px;">${H.table(
+            ['Sheet name', 'Employee', { label: 'Old gross', align: 'right' }, { label: 'New gross', align: 'right' }, { label: 'Deductions', align: 'right' }, ''],
+            p.rows.map((r) => [H.esc(r.name),
+              r.employeeId ? `${H.esc(r.employeeName)} <span style="color:#94a3b8;font-size:11px;">${H.esc(r.employeeId)}${r.status && r.status !== 'Active' ? ' · ' + H.esc(r.status) : ''}</span>` : '<span style="color:#dc2626;">not found</span>',
+              r.oldGross == null ? '—' : H.inr(r.oldGross), `<b>${H.inr(r.gross)}</b>`, H.inr(r.deductions),
+              r.same ? '<span style="color:#94a3b8;">no change</span>' : !r.totalOk ? `<span style="color:#b45309;">sheet total ${H.inr(r.sheetTotal)}</span>` : '']))}</div>`;
+      } catch (e) { out.innerHTML = box(H.esc(e.message), 'bad'); }
+    };
+    H.openModal({
+      id: 'hrp-su', width: 760, title: 'Upload Salary Structure',
+      subtitle: 'Excel with Name, Basic Salary, HRA, Conveyance, Edu, Medical, Telephone, Special, PT, PF … — one row per person',
+      bodyHTML: H.grid(`<div><label style="${H.LABEL}">Excel file *</label><input id="hrp-su-file" type="file" accept=".xlsx,.xls,.csv" style="${H.CONTROL}padding:6px;" /></div>`
+        + H.field('hrp-su-date', 'Effective from *', first, { type: 'date', hint: 'Payroll uses these from this date' }))
+        + '<div id="hrp-su-prev"></div>',
+      confirmText: 'Save structures',
+      onOpen: () => {
+        document.getElementById('hrp-su-file').addEventListener('change', async (e) => {
+          const f = e.target.files[0]; sheet = null; fileName = f ? f.name : '';
+          if (!f) return;
+          try {
+            const XLSX = await Utils.loadXlsx();
+            const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+            sheet = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+            await preview();
+          } catch (err) { document.getElementById('hrp-su-prev').innerHTML = box(H.esc(err.message), 'bad'); }
+        });
+        document.getElementById('hrp-su-date').addEventListener('change', preview);
+      },
+      onConfirm: async () => {
+        if (!sheet) throw new Error('Choose the Excel file');
+        const r = await H.post('/api/hr/salary-structure/import', { sheet, effective_from: H.val('hrp-su-date'), file_name: fileName, commit: true });
+        H.closeModal('hrp-su');
+        H.toast(`${r.saved} salary structure${r.saved === 1 ? '' : 's'} saved${r.skipped ? ` · ${r.skipped} left out (not found / no change)` : ''} — Regenerate the month to use them`);
       },
     });
   }

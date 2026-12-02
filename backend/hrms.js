@@ -1892,6 +1892,83 @@ function mountHrms(app, ctx) {
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 
+    /* Salary structures for many people from one Excel (2 Dec 2026: "Mumbai
+       office Salary_Structure" — Name, Basic, HRA, Conveyance, Edu, Medical,
+       Telephone, Special, Total, PT Less, PF Less). Names are matched to the
+       employee master; each match gets a NEW effective-dated row, like the
+       one-at-a-time form. commit=false only previews. */
+    const SAL_HEADS = [
+      ['basic', /^basic/i], ['hra', /^h\.?r\.?a/i], ['conveyance_allow', /convey/i], ['education_allow', /^edu/i],
+      ['medical_allow', /medical/i], ['telephone_allow', /tele|phone|mobile/i], ['special_allow', /special/i],
+      ['bonus', /bonus/i], ['arrears', /arrear/i],
+      ['pt', /^p\.?t\b|prof/i], ['pf', /^p\.?f\b|provident/i], ['esic', /esic/i], ['tds', /^tds/i], ['loan', /loan/i],
+    ];
+    // A sheet name is often shorter than the master's ("Rajesh Joshi" for
+    // "Rajesh Natvarlal Joshi", "K.V.Pushpan"): every word of it must begin a
+    // word of the master name, and only one employee may fit — Active first.
+    function matchSalaryName(name, emps) {
+      const exact = pickByName(name, emps.filter((e) => e.status === 'Active')) || null;
+      const words = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+      const want = words(name);
+      if (exact && words(exact.name).join(' ') === want.join(' ')) return exact;
+      const fits = (e) => { const have = words(e.name); return want.length && want.every((w) => have.some((h) => h.startsWith(w))); };
+      for (const pool2 of [emps.filter((e) => e.status === 'Active'), emps]) {
+        const hit = pool2.filter(fits);
+        if (hit.length === 1) return hit[0];
+        if (hit.length > 1) return null;
+      }
+      return exact;
+    }
+    app.post('/api/hr/salary-structure/import', requireAuth, empMaster, hrReady, async (req, res) => {
+      try {
+        const b = req.body || {};
+        const effective = isoDate(b.effective_from);
+        if (!effective) return res.status(400).json({ error: 'Pick the Effective from date' });
+        const sheet = (Array.isArray(b.sheet) ? b.sheet : []).slice(0, 2000).map((r) => (Array.isArray(r) ? r : []));
+        const txt = (v) => String(v == null ? '' : v).trim();
+        const hr = sheet.findIndex((r) => r.some((c) => /^(employee\s*)?name$/i.test(txt(c))) && r.some((c) => /^basic/i.test(txt(c))));
+        if (hr < 0) return res.status(400).json({ error: 'The sheet needs a Name column and a Basic Salary column in the heading row' });
+        const head = sheet[hr].map(txt);
+        const nameCol = head.findIndex((c) => /^(employee\s*)?name$/i.test(c));
+        const totalCol = head.findIndex((c) => /^(total|gross)/i.test(c));
+        const cols = {};
+        for (const [key, re] of SAL_HEADS) { const i = head.findIndex((c) => re.test(c)); if (i >= 0 && !Object.values(cols).includes(i)) cols[key] = i; }
+        const amt = (v) => { const n = Number(String(v == null ? '' : v).replace(/[₹,\s]/g, '')); return Number.isFinite(n) ? money(n) : 0; };
+        const emps = await q(`SELECT id, name, status, emp_type FROM hr_employees ORDER BY (status = 'Active') DESC, id ASC`);
+        const keys = [...EARNINGS, ...DEDUCTIONS].map((c) => c.key);
+        const out = [];
+        for (let i = hr + 1; i < sheet.length; i++) {
+          const name = txt(sheet[i][nameCol]);
+          if (!name || /^(grand\s*)?total$/i.test(name)) continue;
+          const v = {}; keys.forEach((k) => { v[k] = cols[k] != null ? amt(sheet[i][cols[k]]) : 0; });
+          const gross = money(EARNINGS.reduce((t, e) => t + v[e.key], 0));
+          const sheetTotal = totalCol >= 0 ? amt(sheet[i][totalCol]) : null;
+          const emp = matchSalaryName(name, emps);
+          const cur = emp ? await structureOn(emp.id, effective) : null;
+          out.push({ row: i + 1, name, employeeId: emp?.id || '', employeeName: emp?.name || '', status: emp?.status || '',
+            values: v, gross, deductions: money(DEDUCTIONS.reduce((t, d) => t + v[d.key], 0)),
+            sheetTotal, totalOk: sheetTotal == null || Math.abs(sheetTotal - gross) < 1,
+            oldGross: cur ? grossOf(cur) : null, oldFrom: cur ? isoDate(cur.effective_from) : '',
+            same: !!cur && isoDate(cur.effective_from) === effective && keys.every((k) => money(cur[k]) === v[k]) });
+        }
+        if (!out.length) return res.status(400).json({ error: 'No people found under the heading row' });
+        const used = Object.keys(cols);
+        if (!b.commit) return res.json({ effective, columns: used, rows: out });
+        let saved = 0;
+        for (const r of out) {
+          if (!r.employeeId || r.same) continue;
+          if (keys.some((k) => r.values[k] < 0)) continue;
+          await pool.query(
+            `INSERT INTO hr_salary_structure (id, employee_id, effective_from, ${keys.join(', ')}, remarks, created_by)
+             VALUES ($1,$2,$3, ${keys.map((_, i) => '$' + (i + 4)).join(', ')}, $${keys.length + 4}, $${keys.length + 5})`,
+            [rowId('SS'), r.employeeId, effective, ...keys.map((k) => r.values[k]), String(b.file_name || 'Excel upload').slice(0, 200), req.session?.user?.name || ''],
+          );
+          saved++;
+        }
+        res.json({ success: true, saved, skipped: out.length - saved, rows: out });
+      } catch (e) { res.status(500).json({ error: e.message }); }
+    });
+
     app.delete('/api/hr/salary-structure', requireAuth, requireSuperAdmin, hrReady, async (req, res) => {
       try {
         const id = String(req.query.id || '').trim();
