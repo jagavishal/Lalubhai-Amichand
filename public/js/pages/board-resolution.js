@@ -49,7 +49,7 @@ window.Pages['board-resolution'] = (() => {
     if (D.me.all || act) t.push({ key: 'action', label: 'Needs My Action', count: act });
     t.push({ key: 'mine', label: 'My Requests', count: D.requests.filter((s) => s.requested_by_id === D.me.id).length });
     if (D.me.all) t.push({ key: 'all', label: 'All Resolutions', count: D.requests.length });
-    if (D.me.register) t.push({ key: 'register', label: 'Register', count: (D.register || []).filter((e) => e.fy === D.regLists.currentFy && e.status === 'Final').length });
+    if (D.me.register) t.push({ key: 'register', label: 'BR Register (year-wise)', count: (D.register || []).filter((e) => e.fy === D.regLists.currentFy).length });
     if (D.me.manager) t.push({ key: 'settings', label: 'Settings' });
     return t;
   }
@@ -399,7 +399,7 @@ window.Pages['board-resolution'] = (() => {
      file it was drafted from. Draft / Cancelled were sub-folders there and
      are a status here. A completed request lands here by itself. ── */
 
-  const _rf = { fy: '', status: 'Final', q: '' };
+  const _rf = { fy: '', status: 'All', q: '' };
   const regHref = (e, n) => `/api/board-resolution/register/${e.id}/documents/${n}`;
   const fyList = () => [...new Set([D.regLists.currentFy, ...(D.register || []).map((e) => e.fy)])].sort().reverse();
   const REG_VARIANT = { Final: 'success', Draft: 'warning', Cancelled: 'neutral' };
@@ -411,7 +411,7 @@ window.Pages['board-resolution'] = (() => {
     const n = _rf.q.trim().toLowerCase();
     const list = (D.register || []).filter((e) => e.fy === _rf.fy && (_rf.status === 'All' || e.status === _rf.status)
       && (!n || [e.no, e.title, e.kind, e.notes, e.request_id].join(' ').toLowerCase().includes(n)))
-      .sort((a, b) => noKey(a.no).localeCompare(noKey(b.no)));
+      .sort((a, b) => (a.passed_on || '9999').localeCompare(b.passed_on || '9999') || noKey(a.no).localeCompare(noKey(b.no)));
     const inFy = (D.register || []).filter((e) => e.fy === _rf.fy);
     const fileCell = (e, kind) => { const d = docOf(e, kind); return d ? `<a class="br-doc" href="${regHref(e, d.n)}" target="_blank" rel="noopener">📎 ${esc(d.name)}</a>` : '<span style="color:#cbd5e1;">—</span>'; };
     return `
@@ -423,10 +423,11 @@ window.Pages['board-resolution'] = (() => {
           <button class="btn-secondary btn-sm" id="rg-bulk">Upload many files…</button>
           <button class="btn-primary btn-sm" id="rg-add">+ Add to Register</button></span>
       </div>
-      ${H.table([{ label: 'No.', nowrap: true }, { label: 'Subject', m: 'title' }, 'Type', 'Date', 'Status', 'Signed Copy', 'Source File', 'From', { label: '', m: 'actions' }],
+      ${H.table([{ label: 'Date of BR', nowrap: true }, { label: 'No.', nowrap: true }, { label: 'Subject', m: 'title' }, 'Type', 'Status', 'Scanned Copy', 'Draft Copy', 'From', { label: '', m: 'actions' }],
         list.map((e) => [
-          `<b>${esc(e.no)}</b>`, esc(e.title) + (e.notes ? `<div style="font-size:11px;color:#94a3b8;">${esc(e.notes)}</div>` : ''),
-          esc(e.kind), e.passed_on ? H.fmtDate(e.passed_on) : '—', H.pill(e.status, REG_VARIANT[e.status] || 'neutral'),
+          e.passed_on ? `<b>${H.fmtDate(e.passed_on)}</b>` : '<span style="color:#dc2626;">no date</span>',
+          esc(e.no), esc(e.title) + (e.notes ? `<div style="font-size:11px;color:#94a3b8;">${esc(e.notes)}</div>` : ''),
+          esc(e.kind), H.pill(e.status, REG_VARIANT[e.status] || 'neutral'),
           fileCell(e, 'signed'), fileCell(e, 'source'),
           e.request_id ? `<button class="br-link" data-view="${esc(e.request_id)}">${esc(e.request_id)}</button>` : '<span style="color:#94a3b8;">Uploaded</span>',
           `<button class="btn-secondary btn-sm" data-reg="${e.id}">Edit</button>`,
@@ -443,11 +444,11 @@ window.Pages['board-resolution'] = (() => {
         + H.field('rg-no', 'No.', e?.no || '', { placeholder: 'blank = next number', hint: '1, 2, 2.1 … as in the folder' })
         + H.field('rg-title', 'Subject', e?.title || '', { required: true, span: 2 })
         + H.select('rg-kind', 'Type', e?.kind || D.regLists.KINDS[0], D.regLists.KINDS)
-        + H.field('rg-date', 'Date', e?.passed_on || '', { type: 'date' })
+        + H.field('rg-date', 'Date of BR', e?.passed_on || '', { type: 'date', required: true })
         + H.select('rg-st', 'Status', e?.status || 'Final', D.regLists.STATUS)
         + '<div></div>'
-        + fileInput('rg-signed', e && docOf(e, 'signed') ? 'Replace signed copy' : 'Signed copy', '.pdf,.jpg,.jpeg,.png,application/pdf,image/*', { multiple: false, hint: e && docOf(e, 'signed') ? `Now: ${docOf(e, 'signed').name}` : 'PDF / scan' })
-        + fileInput('rg-source', e && docOf(e, 'source') ? 'Replace source file' : 'Source file (draft it was made from)', '.doc,.docx,.pdf,.xls,.xlsx', { multiple: false, hint: e && docOf(e, 'source') ? `Now: ${docOf(e, 'source').name}` : 'Word usually' })
+        + fileInput('rg-signed', e && docOf(e, 'signed') ? 'Replace scanned copy' : 'BR scanned copy (signed)', '.pdf,.jpg,.jpeg,.png,application/pdf,image/*', { multiple: false, hint: e && docOf(e, 'signed') ? `Now: ${docOf(e, 'signed').name}` : 'PDF / scan' })
+        + fileInput('rg-source', e && docOf(e, 'source') ? 'Replace draft copy' : 'BR draft copy', '.doc,.docx,.pdf,.xls,.xlsx', { multiple: false, hint: e && docOf(e, 'source') ? `Now: ${docOf(e, 'source').name}` : 'Word usually' })
         + H.textarea('rg-notes', 'Notes', e?.notes || '', { rows: 2 })
         + (e ? `<div style="grid-column:span 2;font-size:11.5px;color:#94a3b8;">Added by ${esc(e.created_by)} on ${H.fmtDate(e.created_at)}${e.docs.some((d) => d.kind.startsWith('old-')) ? ` · older files: ${e.docs.filter((d) => d.kind.startsWith('old-')).map((d) => `<a class="br-doc" href="${regHref(e, d.n)}" target="_blank" rel="noopener">${esc(d.name)}</a>`).join(', ')}` : ''}</div>` : ''),
       ),

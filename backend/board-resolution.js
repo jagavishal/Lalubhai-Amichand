@@ -140,6 +140,9 @@ const FY_RE = /^\d{4}-\d{2}$/;
 // "2.10" sorts after "2.9": each part as a number.
 const noKey = (no) => String(no || '').split(/[.\-/]/).map((x) => String(parseInt(x, 10) || 0).padStart(5, '0')).join('.');
 const DEFAULT_DIRECTORS = ['Saloni Anchan'];
+// Every new request is mailed to these (plus the requester) — "then we will
+// communicate by email only" (2 Dec 2026). Settings → Extra email IDs overrides.
+const DEFAULT_EXTRA_EMAILS = ['salonianchan@laltd.in', 'jayeshudani@laltd.in', 'gauravbhoir123@gmail.com'];
 const DRIVE_FOLDER_NAME = 'Board Resolutions';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -295,7 +298,7 @@ function mountBoardResolution(app, ctx) {
     return {
       cs: ids(cs) ?? [],
       directors: ids(directors) ?? (byName.length ? byName : admins).map((u) => u.id),
-      extraEmails: Array.isArray(extraEmails) ? extraEmails.filter((e) => EMAIL_RE.test(e)) : [],
+      extraEmails: Array.isArray(extraEmails) ? extraEmails.filter((e) => EMAIL_RE.test(e)) : DEFAULT_EXTRA_EMAILS.slice(),
       keepers: ids(keepers) ?? (Array.isArray(extraEmails)
         ? users.filter((u) => u.email && extraEmails.some((e) => String(e).toLowerCase() === String(u.email).toLowerCase())).map((u) => u.id) : []),
       csSet: Array.isArray(cs), directorsSet: Array.isArray(directors), keepersSet: Array.isArray(keepers),
@@ -475,7 +478,7 @@ function mountBoardResolution(app, ctx) {
           html: mailHtml({
             heading: stage === 'raised' ? 'New Board Resolution Request' : 'Requester Replied to Your Query',
             lead: stage === 'raised'
-              ? `<b>${escHtml(s.requested_by_name)}</b> has requested a board resolution. Draft it and upload it in the ERP for the Director's approval, or ask for any missing details.`
+              ? `<b>${escHtml(s.requested_by_name)}</b> has requested a board resolution. <b>Please use Reply All on this mail</b> — the discussion on this request is carried on by email. Once the BR is passed, its scanned copy and draft go on the BR Register in the ERP.`
               : `<b>${escHtml(s.requested_by_name)}</b> has answered your query on <b>${escHtml(s.id)}</b>.`,
             rows: [...summaryRows(s), ...noteRow('Reply')],
             footer: docs.length ? 'The supporting documents are attached.' : '', link: pageLink(),
@@ -974,7 +977,8 @@ function mountBoardResolution(app, ctx) {
     needReg(req.br);
     const b = req.body || {};
     const f = regFields(b);
-    const fy = f.fy || fyOf(f.passed_on || new Date().toISOString().slice(0, 10));
+    if (!f.passed_on) bad('Pick the date of the BR');
+    const fy = f.fy || fyOf(f.passed_on);
     const signed = decodeFiles(b.signed, 'Signed copy', { only: SIGNED_TYPES });
     const source = decodeFiles(b.source, 'Source file', { only: SOURCE_TYPES });
     if (signed.length > 1 || source.length > 1) bad('One signed copy and one source file per entry');
