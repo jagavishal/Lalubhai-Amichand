@@ -757,11 +757,11 @@ function mountHrms(app, ctx) {
       if (!_orgUpdateChecked) {
         _orgUpdateChecked = true;
         await applyOrgUpdateOnce().catch((e) => console.error('[hrms] org update failed:', e.message));
-        await applyAccountsLeaveOnce().catch((e) => console.error('[hrms] accounts leave update failed:', e.message));
         await applyJayeshTreeOnce().catch((e) => console.error('[hrms] tree under Jayesh failed:', e.message));
         await applyShift0930Once().catch((e) => console.error('[hrms] shift 09:30 update failed:', e.message));
-        await applyLeaveHierarchyOnce().catch((e) => console.error('[hrms] leave hierarchy update failed:', e.message));
-        await applyMahendraTeamLeaveOnce().catch((e) => console.error('[hrms] Mahendra team leave update failed:', e.message));
+        // 3 Dec 2026: every Leave Approver cleared once and the department
+        // tiers emptied — approvers are now picked by hand under Users only.
+        await clearLeaveApproversOnce().catch((e) => console.error('[hrms] leave approver clear failed:', e.message));
       }
       if (!_assetImportChecked) { _assetImportChecked = true; await importSheetAssetsOnce(); }
     } catch (e) {
@@ -1167,6 +1167,22 @@ function mountHrms(app, ctx) {
     }
     await setSetting(LEAVE_HIERARCHY_FLAG, JSON.stringify({ at: new Date().toISOString(), log }));
     console.log('[hrms] leave hierarchy 2026-10-21c:', log.join(' | '));
+  }
+
+  /* "Ek baar leave ki mail usko jayegi … ye sabka clear kr do, mai user mai
+     se jake approval select krunga" (3 Dec 2026, after Yash's leave went to
+     Jayesh and Sajil instead of Saloni): every login's Leave Approver is
+     cleared once and the leave authority matrix emptied, so nothing hard-coded
+     or inherited routes a request any more. */
+  const LEAVE_CLEAR_FLAG = 'hr_leave_approvers_cleared_20261203';
+  async function clearLeaveApproversOnce() {
+    const done = await q(`SELECT "value" FROM app_config WHERE "key" = $1`, [LEAVE_CLEAR_FLAG]).catch(() => []);
+    if (done.length) return;
+    const r = await pool.query(`UPDATE users SET leave_approver = NULL WHERE leave_approver IS NOT NULL`);
+    await setSetting('leave_authority', '[]');
+    const n = r?.rowCount ?? r?.affectedRows ?? r?.[0]?.affectedRows ?? '?';
+    await setSetting(LEAVE_CLEAR_FLAG, JSON.stringify({ at: new Date().toISOString(), cleared: n }));
+    console.log('[hrms] leave approvers cleared:', n, '· leave authority matrix emptied');
   }
 
   /* Added to the list the same evening: "Mahendra shah — Nathuram & Sharad",
@@ -2894,8 +2910,9 @@ function mountHrms(app, ctx) {
            for yet. Resolved once, here, and stamped onto the row — so a
            request keeps the approver it was raised against even if the
            setting changes afterwards. */
-        let approverName = String(b.approver_name || '').trim();
-        let approverEmail = String(b.approver_email || '').trim();
+        // Only the approver picked under Users (3 Dec 2026) — not the payload.
+        let approverName = '';
+        let approverEmail = '';
 
         /* The applicant's LOGIN. The employee row's link first, then the id
            the payload names — and the session only when the request is the
@@ -2939,10 +2956,9 @@ function mountHrms(app, ctx) {
         const selfLoginId = String(applicantLoginId || '').trim();
         const applicantEmail = String(emp?.email
           || (selfLoginId && selfLoginId === String(user?.id || '') ? user?.email : '') || '').trim();
-        const tier = ctx.leaveAuthorityFor
-          ? await ctx.leaveAuthorityFor(applicantDept, days, { name: applicantName, email: applicantEmail, userId: selfLoginId })
-              .catch((e) => { console.error('[hrms] leave authority lookup failed:', e.message); return null; })
-          : null;
+        // No department tier any more (3 Dec 2026) — the Users page decides.
+        const tier = null;
+        void applicantDept; void selfLoginId;
         let tierNote = null;
 
         let nextApproverName = '', nextApproverEmail = '';
@@ -2962,7 +2978,12 @@ function mountHrms(app, ctx) {
         }
 
         if (!approverName) {
-          // Nobody picked and no tier — fall back to the reporting line the
+          // No Leave Approver picked: no fallback to the reporting line any
+          // more (3 Dec 2026) — saved, nobody mailed, and the applicant told.
+          tierNote = 'No leave approver is set for ' + (applicantName || 'this person') + ' — ask the Admin to choose one under Users. The request is saved.';
+        }
+        if (false) {
+          // Old fallback, kept for reference: the reporting line the
           // employee record already carries. It holds a code on records this
           // app created and a plain name on the ones imported from the sheet;
           // names go through pickByName, so the sheet's "Brinda Ma'am" mails

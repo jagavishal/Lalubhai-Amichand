@@ -3368,7 +3368,9 @@ app.delete('/api/delegations', requireAuth, async (req, res) => {
    tiered row — below ₹5,000 Mahendrabhai is sent an inquiry mail and there is
    nothing to approve, at ₹5,000 and above it goes to Management. */
 
-const DEFAULT_LEAVE_AUTHORITY = [
+// Emptied 3 Dec 2026 — leave goes only to the approver picked under Users.
+const DEFAULT_LEAVE_AUTHORITY = [];
+const _OLD_LEAVE_AUTHORITY = [
   {
     department: 'Accounts',        // matched case-insensitively, as a substring
     // Management's updated hierarchy, 21 Oct 2026: Jayesh Udani approves the
