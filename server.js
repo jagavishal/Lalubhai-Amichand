@@ -15780,10 +15780,10 @@ app.get('/api/ims/items', requireAuth, async (req, res) => {
     }
     if (itemCode) { params.push(`%${itemCode}%`); clauses.push(`item_code LIKE $${params.length}`); }
     if (itemName) { params.push(`%${itemName}%`); clauses.push(`description LIKE $${params.length}`); }
-    // moq > 0: an item with no reorder level set isn't "low" — without this the
-    // ~800 zero-stock SKUs synced from ITEM_CODE would flood the Low stock list
-    // (same rule as the stock summary's `low` count).
-    if (lowStock) clauses.push('current_stock <= moq AND moq > 0');
+    // Stock at or below the reorder level; an item with no level set counts
+    // once its stock is 0 (Sushil ji, 3 Dec 2026: the old "MOQ must be set"
+    // rule hid most items). Same rule as the stock summary's `low` count.
+    if (lowStock) clauses.push('current_stock <= moq');
     if (negativeStock) clauses.push('current_stock < 0');
     if (Number.isFinite(minStock)) { params.push(minStock); clauses.push(`current_stock >= $${params.length}`); }
     if (Number.isFinite(maxStock)) { params.push(maxStock); clauses.push(`current_stock <= $${params.length}`); }
@@ -17252,7 +17252,7 @@ app.get('/api/company-overview', requireAuth, requireCeoDashboard, async (req, r
     // Stock: each IMS book's items and quantity on hand (no rates are kept,
     // so it is a count, not a value).
     try {
-      const rows = await q(`SELECT category, uom, COUNT(*) AS items, SUM(current_stock) AS qty, SUM(CASE WHEN current_stock <= moq AND moq > 0 THEN 1 ELSE 0 END) AS low
+      const rows = await q(`SELECT category, uom, COUNT(*) AS items, SUM(current_stock) AS qty, SUM(CASE WHEN current_stock <= moq THEN 1 ELSE 0 END) AS low
                               FROM ims_items GROUP BY category, uom`);
       const books = new Map();
       for (const r of rows) {
