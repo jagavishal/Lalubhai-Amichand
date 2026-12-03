@@ -395,8 +395,21 @@ window.Pages.dashboard = (function () {
     const box = document.getElementById('db-trivia');
     if (!box || !window.Pages?.trivia) return;
     const t = await Utils.apiFetch('/api/trivia/today').catch(() => null);
-    if (!t || t.state === 'none') { box.style.display = 'none'; return; }
+    if (!t || (t.state === 'none' && !t.winners)) { box.style.display = 'none'; return; }
     const esc = Utils.esc;
+    // Last month's top three, the first week of a month.
+    const medal = ['🥇', '🥈', '🥉'];
+    const winners = t.winners && t.winners.top && t.winners.top.length
+      ? `<div style="margin-top:10px;padding:9px 12px;border-radius:10px;background:linear-gradient(135deg,#fef3c7,#fde68a);border:1px solid #fcd34d;color:#78350f;font-size:12.5px;line-height:1.6;">
+          🎉 <b>Congratulations — ${esc(t.winners.month)} Trivia winners!</b><br>
+          ${t.winners.top.map((w, i) => `${medal[i]} <b>${esc(w.name)}</b> <span style="opacity:.75;">${esc(w.department || '')} · ${w.points} pts</span>`).join('<br>')}
+        </div>` : '';
+    if (t.state === 'none') {
+      box.style.display = '';
+      box.innerHTML = `<div class="card db-hero" style="background:linear-gradient(135deg,rgba(124,58,237,.15),rgba(124,58,237,.05)),var(--surface,#fff);border:1px solid rgba(124,58,237,.22);">
+        <div class="db-hero-label" style="color:#7c3aed;">Daily Trivia</div>${winners}</div>`;
+      return;
+    }
     const done = t.state === 'done';
     const r = t.result;
     box.style.display = '';
@@ -410,6 +423,7 @@ window.Pages.dashboard = (function () {
               ${done ? (r.correct ? `${r.points} points today — correct in ${(r.ms_taken / 1000).toFixed(1)}s` : 'Played today — better luck tomorrow!')
                 : t.state === 'playing' ? 'Your 30 seconds are running!' : `Today's question is up — ${t.limitSec} seconds, one try`}
             </div>
+            ${winners}
             <div class="db-act" style="margin-top:12px;display:flex;justify-content:flex-end;">
               ${done ? `<button type="button" id="db-tv-board" class="btn-secondary btn-sm">🏅 Leaderboard</button>`
                 : `<button type="button" id="db-tv-play" class="btn-sm" style="background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:9px 22px;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 4px 12px rgba(124,58,237,.35);">${t.state === 'playing' ? '▶ Resume' : '▶ Play'}</button>`}

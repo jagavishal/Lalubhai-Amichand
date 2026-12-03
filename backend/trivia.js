@@ -510,11 +510,29 @@ function mountTrivia(app, ctx) {
     };
   }
 
+  /* Last month's top three, shown on everyone's Dashboard for the first
+     week of the new month (Sushil ji, 3 Dec 2026: "top 3 ko congratulation
+     ka notification daal do"). Worked out once a day. */
+  const _winners = { day: '', value: null };
+  async function lastMonthWinners(day) {
+    if (Number(day.slice(8, 10)) > 7) return null;
+    if (_winners.day === day) return _winners.value;
+    const [y, m] = day.slice(0, 7).split('-').map(Number);
+    const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+    const from = `${py}-${String(pm).padStart(2, '0')}-01`;
+    const to = new Date(Date.UTC(py, pm, 0)).toISOString().slice(0, 10);
+    const plays = (await store.plays(from, to)).filter((p) => p.answered_at != null);
+    const top = rank(plays).filter((u) => u.points > 0).slice(0, 3).map((u) => ({ name: u.name, department: u.department, points: u.points }));
+    const label = new Date(Date.UTC(py, pm - 1, 1)).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    _winners.day = day; _winners.value = top.length ? { month: label, top } : null;
+    return _winners.value;
+  }
+
   // My state for today. The question text is not in here until /start.
   app.get(`${BASE}/today`, requireAuth, route(async (req) => {
     const day = istToday().iso;
     const m = await questionFor(day);
-    const base = { day, limitSec: LIMIT_MS / 1000, manage: req.tv.manage };
+    const base = { day, limitSec: LIMIT_MS / 1000, manage: req.tv.manage, winners: await lastMonthWinners(day).catch(() => null) };
     if (!m) return { ...base, state: 'none' };
     const p = await settle(await store.play(day, req.tv.uid));
     if (!p) return { ...base, state: 'new', category: m.category };

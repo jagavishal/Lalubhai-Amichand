@@ -5216,7 +5216,9 @@ function nonWorkingReason(dateStr, ctx, assignedTo) {
   if (ctx.weekOffs.has(String(dow))) return 'a week-off';
   if (assignedTo && ctx.branchByName && isSecondOrFourthSaturday(dateStr)) {
     const branch = ctx.branchByName.get(String(assignedTo).trim().toLowerCase()) || '';
-    if (branch === MUMBAI_BRANCH) return 'a week-off (2nd/4th Saturday — Mumbai office)';
+    // "Head Office Mumbai", or the branch written as Mumbai / Bombay (3 Dec
+    // 2026: Mumbai tasks still showed on 2nd/4th Saturdays).
+    if (branch === MUMBAI_BRANCH || /mumbai|bombay/i.test(branch)) return 'a week-off (2nd/4th Saturday — Mumbai office)';
   }
   return null;
 }
@@ -5392,7 +5394,10 @@ async function shiftNonWorkingTasks() {
   };
 
   const done = new Set((await q('SELECT DISTINCT master_id FROM checklist_completions')).map(r => r.master_id));
-  const rows = await q('SELECT id, task, assigned_to, start_date FROM masters WHERE start_date >= $1', [today]);
+  // From 45 days back: an occurrence left pending on a closed day (made
+  // before the branch was recognised) moves too, and a daily one that lands
+  // on a day already holding it is dropped — "daily skip, weekly/monthly shift".
+  const rows = await q('SELECT id, task, assigned_to, start_date FROM masters WHERE start_date >= $1', [_checklistPlusDays(today, -45)]);
   const occupied = new Set(rows.map(r => (r.task || '') + '||' + (r.assigned_to || '') + '||' + toDateStr(r.start_date)));
   let checklistShifted = 0, checklistRemoved = 0;
   for (const r of rows) {
@@ -5437,11 +5442,11 @@ async function shiftNonWorkingTasksOnce() {
   if (!USE_DB) return;
   try {
     await ensureSchema();
-    const flag = await q(`SELECT "value" FROM app_config WHERE "key" = 'shift_nonworking_done_v1'`);
+    const flag = await q(`SELECT "value" FROM app_config WHERE "key" = 'shift_nonworking_done_v2'`);
     if (flag.length) return;
     const result = await shiftNonWorkingTasks();
     await pool.query(
-      `INSERT INTO app_config ("key","value") VALUES ('shift_nonworking_done_v1',$1) ON CONFLICT ("key") DO UPDATE SET "value"=$2`,
+      `INSERT INTO app_config ("key","value") VALUES ('shift_nonworking_done_v2',$1) ON CONFLICT ("key") DO UPDATE SET "value"=$2`,
       [JSON.stringify(result), JSON.stringify(result)],
     );
     console.log('[shift-nonworking] moved week-off/holiday tasks:', JSON.stringify(result));
@@ -17335,6 +17340,9 @@ app.listen(process.env.PORT || 3000, async () => {
   await seedJsonFallback();
   shiftLeaveDayTasks().catch((e) => console.error('[leave-shift]', e.message));
   await shiftNonWorkingTasksOnce();
+  // And again every 6 hours — series extended or tasks added later can land on
+  // a holiday / week-off / Mumbai 2nd-4th Saturday too.
+  if (USE_DB) setInterval(() => { shiftNonWorkingTasks().then((r) => { if (r.checklistShifted || r.checklistRemoved || r.delegationsShifted) console.log('[shift-nonworking]', JSON.stringify(r)); }).catch((e) => console.error('[shift-nonworking]', e.message)); }, 6 * 3600 * 1000);
   grantArchanaManagementLeaveOnce().catch((e) => console.error('[archana-mgmt-leave]', e.message));
   grantShivalCeoDashboardOnce().catch((e) => console.error('[shival-ceo]', e.message));
   extendChecklistSeries().catch((e) => console.error('[checklist-extend]', e.message));

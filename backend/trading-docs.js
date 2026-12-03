@@ -220,7 +220,11 @@ function piTotals(items, freight, gstMode) {
   const sgst = intra ? round2(taxable * GST.SGST / 100) : 0;
   const cgst = intra ? round2(taxable * GST.CGST / 100) : 0;
   const igst = intra ? 0 : round2(taxable * GST.IGST / 100);
-  return { sub, freight, taxable, sgst, cgst, igst, grand: round2(taxable + sgst + cgst + igst) };
+  // Round off to whole rupees (Sushil ji, 3 Dec 2026: "point nahi chahiye") —
+  // 50 paise or more goes up, less goes down; the difference is printed.
+  const exact = round2(taxable + sgst + cgst + igst);
+  const grand = Math.round(exact);
+  return { sub, freight, taxable, sgst, cgst, igst, round_off: round2(grand - exact), grand };
 }
 
 /* ── PDF ───────────────────────────────────────────────────────────── */
@@ -399,7 +403,9 @@ async function renderPdf(d, { verifyUrl = '', code = '', logo = null } = {}) {
     const rows = [
       ['TOTAL', fmtNum(t.sub)], ['Freight', t.freight ? fmtNum(t.freight) : '-'], ['TOTAL', fmtNum(t.taxable)],
       [`SGST ${GST.SGST}%`, d.gst_mode === 'intra' ? fmtNum(t.sgst) : '-'], [`CGST ${GST.CGST}%`, d.gst_mode === 'intra' ? fmtNum(t.cgst) : '-'],
-      [`IGST ${GST.IGST}%`, d.gst_mode === 'inter' ? fmtNum(t.igst) : '-'], ['TOTAL', fmtNum(t.grand)],
+      [`IGST ${GST.IGST}%`, d.gst_mode === 'inter' ? fmtNum(t.igst) : '-'],
+      ...(t.round_off ? [['Round Off', (t.round_off > 0 ? '+' : '') + fmtNum(t.round_off)]] : []),
+      ['TOTAL', fmtNum(t.grand)],
     ];
     rows.forEach(([k, v], n) => {
       line(C[2], y, C[4], y);
@@ -568,7 +574,7 @@ function itemsTableHtml(d) {
   }
   const rows = d.items.map((x) => `<tr>${td(escHtml(x.description).replace(/\n/g, '<br>'))}${td(`${fmtQty(x.qty)} ${escHtml(x.unit)}`, true)}${td(inr(x.rate), true)}${td(inr(x.amount), true, true)}</tr>`).join('');
   const t = d.totals;
-  const tot = [['Sub Total', t.sub], ['Freight', t.freight], ...(d.gst_mode === 'intra' ? [['SGST 9%', t.sgst], ['CGST 9%', t.cgst]] : [['IGST 18%', t.igst]]), ['Grand Total', t.grand]]
+  const tot = [['Sub Total', t.sub], ['Freight', t.freight], ...(d.gst_mode === 'intra' ? [['SGST 9%', t.sgst], ['CGST 9%', t.cgst]] : [['IGST 18%', t.igst]]), ...(t.round_off ? [['Round Off', t.round_off]] : []), ['Grand Total', t.grand]]
     .map(([k, v], n, a) => `<tr><td colspan="3" style="padding:5px 6px;text-align:right;font-size:12.5px;${n === a.length - 1 ? 'font-weight:bold;' : ''}">${k}</td>${td(inr(v), true, n === a.length - 1)}</tr>`).join('');
   return `<table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin:4px 0 14px"><tr>${th('Description')}${th('Qty', true)}${th('Rate', true)}${th('Amount', true)}</tr>${rows}${tot}</table>`;
 }
@@ -931,7 +937,7 @@ function mountTradingDocs(app, ctx) {
       d.items = list.map((x, i) => {
         const qty = num(x?.qty, `Line ${i + 1}: Qty`, { required: false, dp: 3 });
         const rate = num(x?.rate, `Line ${i + 1}: Rate`, { required: false });
-        return { description: str(x?.description, 600), qty, unit: UNITS.includes(x?.unit) ? x.unit : str(x?.unit, 12), rate, amount: round2(qty * rate) };
+        return { section: str(x?.section, 40), description: str(x?.description, 600), qty, unit: UNITS.includes(x?.unit) ? x.unit : str(x?.unit, 12), rate, amount: round2(qty * rate) };
       }).filter((x) => x.description || x.qty || x.rate);
       d.items.forEach((x, i) => {
         if (!x.description) bad(`Line ${i + 1}: describe the goods`);

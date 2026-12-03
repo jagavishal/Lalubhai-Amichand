@@ -156,7 +156,7 @@ window.Pages['trading-docs'] = (() => {
   /* ── Create / edit form ───────────────────────────────────────────── */
 
   const poRow = (x = {}) => `<tr>
-      <td><input data-k="section" value="${esc(x.section || '')}" placeholder="941"></td>
+      <td><input data-k="section" value="${esc(x.section || '')}" placeholder="941" list="td-sections" autocomplete="off"></td>
       <td><input data-k="size" value="${esc(x.size || '')}" placeholder="22.22 mm / 50 x 40"></td>
       <td><input data-k="alloy" value="${esc(x.alloy || '')}" placeholder="6061T6" list="td-alloys"></td>
       <td><input data-k="cut_length" value="${esc(x.cut_length || '')}" placeholder="3658"></td>
@@ -165,6 +165,7 @@ window.Pages['trading-docs'] = (() => {
       <td><input data-k="remarks" value="${esc(x.remarks || '')}"></td>
       <td><button type="button" class="td-x" data-del-row title="Remove">×</button></td></tr>`;
   const piRow = (x = {}) => `<tr>
+      <td><input data-k="section" value="${esc(x.section || '')}" placeholder="944" list="td-sections" autocomplete="off" title="Section No. — fills the description from IMS Trading"></td>
       <td><textarea data-k="description" rows="1" placeholder="Aluminium round bar 6061 T6 22.22 mm…">${esc(x.description || '')}</textarea></td>
       <td><input data-k="qty" type="number" step="0.001" value="${esc(x.qty ?? '')}"></td>
       <td><select data-k="unit">${D.lists.UNITS.map((u) => `<option${(x.unit || 'Kg') === u ? ' selected' : ''}>${u}</option>`).join('')}</select></td>
@@ -212,7 +213,7 @@ window.Pages['trading-docs'] = (() => {
         + H.field('tf-delivery', 'Delivery From', e.delivery_from || 'Bhiwandi Godown'));
     const table = isPO
       ? `<table class="td-rows"><thead><tr><th style="width:11%">Section No.</th><th style="width:17%">Part ID / Size in mm</th><th style="width:12%">Alloy/Temp</th><th style="width:11%">Cut Length</th><th style="width:10%">Packing</th><th style="width:11%">Qty (MT)</th><th>Remarks</th><th style="width:34px"></th></tr></thead><tbody id="tf-rows">${rows}</tbody></table>`
-      : `<table class="td-rows"><thead><tr><th>Description of Goods</th><th style="width:12%">Qty</th><th style="width:10%">Unit</th><th style="width:14%">Rate (₹)</th><th style="width:15%;text-align:right">Amount</th><th style="width:34px"></th></tr></thead><tbody id="tf-rows">${rows}</tbody></table>`;
+      : `<table class="td-rows"><thead><tr><th style="width:11%">Section No.</th><th>Description of Goods</th><th style="width:12%">Qty</th><th style="width:10%">Unit</th><th style="width:14%">Rate (₹)</th><th style="width:15%;text-align:right">Amount</th><th style="width:34px"></th></tr></thead><tbody id="tf-rows">${rows}</tbody></table>`;
     H.openModal({
       id: 'td-form', width: 1000,
       title: `${doc ? (doc.status === 'Rejected' ? 'Correct & Resubmit' : 'Edit') : 'New'} ${isPO ? 'Purchase Order — Requisition Extrusion' : 'Proforma Invoice'}`,
@@ -221,6 +222,7 @@ window.Pages['trading-docs'] = (() => {
         <datalist id="td-plants">${D.lists.PLANTS.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
         <datalist id="td-months">${monthOptions().map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
         <datalist id="td-alloys">${['6061T6', '6063T6', '6082T6', '6351T6', '6063T5', '1100', '6101T6'].map((a) => `<option value="${a}">`).join('')}</datalist>
+        <datalist id="td-sections"></datalist>
         <datalist id="td-parties">${D.parties.map((p) => `<option value="${esc(p.party)}">`).join('')}</datalist>
         ${doc && doc.status === 'Rejected' ? `<div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:10px;padding:10px 14px;font-size:12.5px;margin-bottom:12px;">
           <b>Rejected by ${esc(doc.rejected_by)}:</b> ${esc(doc.reject_reason)}</div>` : ''}
@@ -250,11 +252,43 @@ window.Pages['trading-docs'] = (() => {
           const intra = H.val('tf-gst') === 'intra';
           const r2 = (n) => Math.round(n * 100) / 100;
           const g = intra ? [['SGST 9%', r2(tax * 0.09)], ['CGST 9%', r2(tax * 0.09)]] : [['IGST 18%', r2(tax * 0.18)]];
-          const grand = tax + g.reduce((a, x) => a + x[1], 0);
-          document.getElementById('tf-sums').innerHTML = [['Total', subT], ['Freight', fr], ['Total', tax], ...g].map(([k, v]) => `<div class="td-sum"><span>${k}</span><span>${money(v)}</span></div>`).join('')
+          const exact = r2(tax + g.reduce((a, x) => a + x[1], 0));
+          const grand = Math.round(exact);            // round off — same rule as the server
+          const ro = r2(grand - exact);
+          document.getElementById('tf-sums').innerHTML = [['Total', subT], ['Freight', fr], ['Total', tax], ...g, ...(ro ? [['Round Off', ro]] : [])].map(([k, v]) => `<div class="td-sum"><span>${k}</span><span>${k === 'Round Off' && v > 0 ? '+' : ''}${money(v)}</span></div>`).join('')
             + `<div class="td-sum big"><span>Grand Total</span><span>${money(grand)}</span></div>`;
         };
         document.getElementById('tf-add').addEventListener('click', () => { body.insertAdjacentHTML('beforeend', isPO ? poRow() : piRow()); });
+        // Section No. → description / size from the IMS Trading catalog, the
+        // way IMS Outward fills a line (Sushil ji, 3 Dec 2026).
+        let SECTIONS = [];
+        H.api('/api/ims/items?category=Trading').then((list) => {
+          SECTIONS = Array.isArray(list) ? list : [];
+          const dl = document.getElementById('td-sections');
+          if (dl) dl.innerHTML = SECTIONS.map((m) => `<option value="${esc(m.itemCode)}">${esc([m.description, m.size].filter(Boolean).join(' · '))}</option>`).join('');
+        }).catch(() => {});
+        const findSection = (v) => {
+          const k = String(v || '').trim().toLowerCase();
+          if (!k) return null;
+          return SECTIONS.find((m) => String(m.itemCode).toLowerCase() === k)
+            || SECTIONS.find((m) => String(m.itemCode).toLowerCase().replace(/^[a-z]+[-\s]*/, '') === k) || null;
+        };
+        body.addEventListener('change', (ev) => {
+          const inp = ev.target.closest('[data-k=section]');
+          if (!inp) return;
+          const m = findSection(inp.value);
+          if (!m) return;
+          const tr = inp.closest('tr');
+          if (isPO) {
+            const size = tr.querySelector('[data-k=size]');
+            if (size && m.size) size.value = m.size;
+          } else {
+            const ds = tr.querySelector('[data-k=description]');
+            if (ds && (!ds.value.trim() || ds.dataset.auto === '1')) { ds.value = [m.description, m.size].filter(Boolean).join(' '); ds.dataset.auto = '1'; }
+          }
+          recalc();
+        });
+        body.addEventListener('input', (ev) => { if (ev.target.matches('[data-k=description]')) ev.target.dataset.auto = '0'; });
         body.addEventListener('click', (ev) => { if (ev.target.closest('[data-del-row]')) { ev.target.closest('tr').remove(); recalc(); } });
         document.getElementById('td-form').addEventListener('input', recalc);
         document.getElementById('td-form').addEventListener('change', recalc);
@@ -296,7 +330,7 @@ window.Pages['trading-docs'] = (() => {
   }
 
   function readRows(isPO) {
-    const keys = isPO ? ['section', 'size', 'alloy', 'cut_length', 'packing', 'qty', 'remarks'] : ['description', 'qty', 'unit', 'rate'];
+    const keys = isPO ? ['section', 'size', 'alloy', 'cut_length', 'packing', 'qty', 'remarks'] : ['section', 'description', 'qty', 'unit', 'rate'];
     return [...document.querySelectorAll('#tf-rows tr')].map((tr) => {
       const x = {};
       keys.forEach((k) => { x[k] = (tr.querySelector(`[data-k=${k}]`)?.value || '').trim(); });
