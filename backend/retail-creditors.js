@@ -376,7 +376,7 @@ function mountRetailCreditors(app, ctx) {
       total: round2(bills.reduce((a, b) => a + b.amount, 0)), overdue: round2(bills.filter((b) => b.overdue_days > 0).reduce((a, b) => a + b.amount, 0)) };
   }
 
-  function reportHtml(rep, r, buttons) {
+  function reportHtml(rep, r, buttons, note = '') {
     const th = (t, right) => `<th style="padding:7px 8px;background:#f1f5f9;text-align:${right ? 'right' : 'left'};font-size:12px;color:#334155;border-bottom:1px solid #e2e8f0">${t}</th>`;
     const td = (t, right, extra = '') => `<td style="padding:6px 8px;border-bottom:1px solid #eef2f7;font-size:12.5px;text-align:${right ? 'right' : 'left'};${extra}">${t}</td>`;
     const partyRows = rep.parties.map((p) => `<tr>${td(`<b>${h(p.party)}</b>`)}${td(p.bills, true)}${td(inr(p.amount), true)}${td(p.maxDays, true)}${td(p.overdue ? inr(p.overdue) : '-', true, p.overdue ? 'color:#dc2626;font-weight:bold' : '')}</tr>`).join('');
@@ -388,6 +388,7 @@ function mountRetailCreditors(app, ctx) {
         <td style="width:10px"></td>
         <td style="padding:10px 16px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px"><div style="font-size:11px;color:#dc2626;font-weight:bold">OVERDUE (&gt; ${DUE_DAYS} DAYS)</div><div style="font-size:18px;font-weight:bold;color:#dc2626">${inr(rep.overdue)}</div></td>
       </tr></table>
+      ${note ? `<div style="margin:0 0 14px;padding:10px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:13px;color:#78350f"><b>Remark from ${h(r.sent_by)}:</b><br>${h(note).replace(/\n/g, '<br>')}</div>` : ''}
       ${buttons || ''}
       <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;margin-top:8px">
         <tr>${th('Party')}${th('Bills', 1)}${th('Amount', 1)}${th('Oldest (days)', 1)}${th('Overdue', 1)}</tr>
@@ -438,8 +439,9 @@ function mountRetailCreditors(app, ctx) {
 
   app.post('/api/retail-creditors/report', requireAuth, route(null, async (req) => {
     const branch = await branchIn(req.body?.branch);
-    const to = await reportTo();
-    if (!to.length) bad('No email address is set for the report — an Admin sets it under "Report emails"');
+    // Saloni Ma'am always gets it, on top of the list (Sushil ji, 4 Dec 2026).
+    const to = [...new Set([...(await reportTo()), ...DEFAULT_REPORT_TO].map((e) => e.toLowerCase()))];
+    const note = str(req.body?.remark, 1000);
     const rep = await openReport(branch);
     if (!rep.bills.length) bad(`${branch} has no open bills to report`);
     const mailer = getMailer();
@@ -458,7 +460,7 @@ function mountRetailCreditors(app, ctx) {
         await mailer.sendMail({
           from: `"Retail Creditor List" <${process.env.SMTP_USER}>`, to: email,
           subject: `Creditor List for approval — ${branch} — ${inr(rep.total)} (overdue ${inr(rep.overdue)})`,
-          html: reportHtml(rep, r, mailButtons([['Approve', '#16a34a', url('approve')], ['Reject', '#dc2626', url('reject')]])),
+          html: reportHtml(rep, r, mailButtons([['Approve', '#16a34a', url('approve')], ['Reject', '#dc2626', url('reject')]]), note),
           attachments: [{ filename: fileName, content: xlsx }],
         });
       } catch (e) { console.error('[retail-creditors] report mail to', email, 'failed:', e.message); failed.push(email); }

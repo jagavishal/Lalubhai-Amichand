@@ -149,17 +149,18 @@ window.Pages['retail-creditors'] = (() => {
   function mailForm() {
     const open = B.bills.filter((b) => b.status === 'Open');
     if (!open.length) return H.toast(`${_branch} has no open bills to send`, 'warning');
-    const to = (R && R.to) || [];
+    const to = [...new Set([...((R && R.to) || []), 'salonianchan@laltd.in'].map((e) => String(e).toLowerCase()))];
     H.openModal({
       id: 'rc-mailf', width: 480, title: 'Email for Approval — ' + _branch,
       subtitle: `${open.length} open bills · ${amt(open.reduce((a, b) => a + b.amount, 0))}`,
       bodyHTML: `<div style="font-size:13px;color:#334155;line-height:1.6;">The open bills go party-wise (with days and overdue) to
           <b>${to.length ? to.map(esc).join(', ') : '— nobody set yet —'}</b>, with Approve / Reject buttons in the mail and the bill list attached as Excel.</div>
-        ${to.length ? '' : `<div style="margin-top:8px;color:#b91c1c;font-size:12.5px;">${M.admin ? 'Set the addresses with "Report emails" first.' : 'Ask an Admin to set the report email addresses.'}</div>`}`,
+        <div style="margin-top:12px;"><label style="${H.LABEL}">Remark (optional — goes in the mail)</label>
+          <textarea id="rcm-remark" rows="3" placeholder="e.g. Pay the overdue parties first" style="${H.CONTROL}height:auto;"></textarea></div>`,
       confirmText: 'Send',
       onConfirm: async () => {
         if (!to.length) throw new Error('No report email address is set');
-        const r = await H.post('/api/retail-creditors/report', { branch: _branch });
+        const r = await H.post('/api/retail-creditors/report', { branch: _branch, remark: H.val('rcm-remark').trim() });
         H.closeModal('rc-mailf');
         H.toast('Sent to ' + r.to.filter((e) => !r.failed.includes(e)).join(', ') + (r.failed.length ? ' · failed: ' + r.failed.join(', ') : ''), r.failed.length ? 'warning' : 'success');
         await loadBills(); render();

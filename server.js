@@ -4575,6 +4575,12 @@ app.get('/api/retail-dashboard/expenses/:id/invoice', requireAuth, requireAdminO
 // "Har mahine ka total, uske saamne settlement — maine October ka cheque de
 // diya" — the branch spends through the month and gets one cheque at month
 // end; a settlement row per branch + month records that cheque.
+// Settling a month is Accounts' work too (Sushil ji, 4 Dec 2026: "pending ki
+// jagah settlement ka button do") — Admin, Archana, or anyone in Accounts.
+function _rdCanSettle(user) {
+  if (!user) return false;
+  return _rdCanDelete(user) || /account/i.test(String(user.department || ''));
+}
 function _rdCanDelete(user) {
   if (!user) return false;
   if (isAdminUser(user)) return true;
@@ -4666,7 +4672,7 @@ app.get('/api/retail-dashboard/settlements', requireAuth, requireAdminOrPage('re
       totals.set(k, t);
     }
     const rows = [...totals.values()].sort((a, b) => b.month.localeCompare(a.month) || a.branch_name.localeCompare(b.branch_name));
-    return res.json({ rows, canSettle: isAdminUser(req.session.user) || _rdCanDelete(req.session.user) });
+    return res.json({ rows, canSettle: _rdCanSettle(req.session.user) });
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });
 
@@ -4674,7 +4680,7 @@ app.post('/api/retail-dashboard/settlements', requireAuth, requireAdminOrPage('r
   try {
     await ensureSchema(); await _rdEnsureExtraTables();
     const user = req.session.user;
-    if (!(isAdminUser(user) || _rdCanDelete(user))) return res.status(403).json({ error: 'Only an Admin can settle a month' });
+    if (!_rdCanSettle(user)) return res.status(403).json({ error: 'Only Accounts or an Admin can settle a month' });
     const b = req.body || {};
     const branch = String(b.branch || '').trim().slice(0, 100);
     const month = String(b.month || '');
