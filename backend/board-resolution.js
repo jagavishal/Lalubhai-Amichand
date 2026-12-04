@@ -977,12 +977,35 @@ function mountBoardResolution(app, ctx) {
     needReg(req.br);
     const b = req.body || {};
     const f = regFields(b);
-    if (!f.passed_on) bad('Pick the date of the BR');
-    const fy = f.fy || fyOf(f.passed_on);
+    // The one-at-a-time form needs the date; a bulk row may come without one
+    // (CTC files carry none in their name) and is listed last until edited.
+    if (!f.passed_on && !b.bulk) bad('Pick the date of the BR');
+    const fy = f.fy || fyOf(f.passed_on || new Date().toISOString().slice(0, 10));
     const signed = decodeFiles(b.signed, 'Signed copy', { only: SIGNED_TYPES });
     const source = decodeFiles(b.source, 'Source file', { only: SOURCE_TYPES });
     if (signed.length > 1 || source.length > 1) bad('One signed copy and one source file per entry');
     if (!signed.length && !source.length) bad('Attach the signed copy, the source (draft) file, or both');
+    /* Bulk upload of a Draft folder (4 Dec 2026): its files carry the numbers
+       of BRs already on the register, so they are that BR's draft copy, not
+       new entries. A number already used in the FY gets the files added: a
+       Word / draft as its Draft Copy (an earlier one kept as older), a scan
+       as its Scanned Copy when it has none yet. */
+    if (b.bulk && f.no) {
+      const ex = (await q('SELECT * FROM br_register WHERE fy = $1 AND reg_no = $2', [fy, f.no]))[0];
+      if (ex) {
+        const have = parseJson(ex.documents, []);
+        const hasSigned = have.some((d) => d.kind === 'signed');
+        const add = [
+          ...(source.length ? await writeFiles(regDir(ex.id), source, { kind: 'source', by: req.br.by }) : []),
+          ...(signed.length && !hasSigned ? await writeFiles(regDir(ex.id), signed, { kind: 'signed', by: req.br.by }) : []),
+        ];
+        if (!add.length) bad(`No. ${f.no} already has its scanned copy — open it to replace the file`);
+        const old = have.map((d) => (add.some((x) => x.kind === d.kind) && !d.kind.startsWith('old-') ? { ...d, kind: 'old-' + d.kind } : d));
+        await q('UPDATE br_register SET documents = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify([...old, ...add]), ex.id]);
+        if (!ex.passed_on && f.passed_on) await q('UPDATE br_register SET passed_on = $1 WHERE id = $2', [f.passed_on, ex.id]);
+        return { id: Number(ex.id), fy, no: ex.reg_no, merged: add.map((x) => (x.kind === 'source' ? 'draft copy' : 'scanned copy')) };
+      }
+    }
     const no = f.no || await nextNo(fy);
     let id;
     try {

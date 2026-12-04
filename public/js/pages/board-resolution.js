@@ -495,7 +495,7 @@ window.Pages['board-resolution'] = (() => {
         H.field('rb-fy', 'Financial year', _rf.fy || D.regLists.currentFy, { placeholder: '2025-26' })
         + H.select('rb-st', 'Status for all', 'Final', D.regLists.STATUS, { hint: 'Upload the Draft / Cancelled folders separately with that status' })
         + `<div style="grid-column:span 2;"><label style="${H.LABEL}">Files</label><input id="rb-files" type="file" multiple accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" style="${H.CONTROL}padding:6px;" />
-            <div style="font-size:10.5px;color:#94a3b8;margin-top:3px;">PDFs are the signed copies; a Word file with the same name goes with it as the source. 4 MB per file.</div></div>`)}
+            <div style="font-size:10.5px;color:#94a3b8;margin-top:3px;">PDFs are the scanned copies; a Word file with the same name goes with it as the draft copy. A number already on the register gets the file added to that BR (e.g. its Draft Copy). 4 MB per file.</div></div>`)}
         <div id="rb-list" style="margin-top:12px;"></div>`,
       confirmText: 'Upload All',
       onOpen: () => {
@@ -536,12 +536,15 @@ window.Pages['board-resolution'] = (() => {
             const r = await H.post('/api/board-resolution/register', {
               fy, status, no: row.querySelector('.rb-no').value.trim(), title: row.querySelector('.rb-title').value.trim(),
               kind: row.querySelector('.rb-kind').value, passed_on: row.querySelector('.rb-date').value,
-              signed: await wrap(it.signed), source: await wrap(it.source),
+              signed: await wrap(it.signed), source: await wrap(it.source), bulk: true,
             });
-            out.innerHTML = `<span style="color:#16a34a;font-weight:700;">✓ ${esc(r.no)}</span>`; out.dataset.done = '1'; okN++;
+            out.innerHTML = r.merged
+              ? `<span style="color:#16a34a;font-weight:700;">✓ added to No. ${esc(r.no)}</span><div style="font-size:10.5px;color:#64748b;">${esc(r.merged.join(' + '))}</div>`
+              : `<span style="color:#16a34a;font-weight:700;">✓ ${esc(r.no)}</span>`;
+            out.dataset.done = '1'; okN++;
           } catch (err) { out.innerHTML = `<span style="color:#dc2626;">${esc(err.message)}</span>`; bad++; }
         }
-        if (bad) { H.toast(`${okN} added, ${bad} not — fix those rows and press Upload All again`, 'error'); _rf.fy = fy; return; }
+        if (bad) { _rf.fy = fy; throw new Error(`${okN} added, ${bad} not — fix those rows and press Upload All again`); }
         H.closeModal('br-bulk');
         H.toast(`${okN} added to FY ${fy}`);
         _rf.fy = fy; _rf.status = status;
