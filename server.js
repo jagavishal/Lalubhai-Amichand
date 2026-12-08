@@ -9204,30 +9204,38 @@ async function _assertPoLookupsFilled(sheets, cfg, items) {
   }
 }
 
-// ITEM_CODES!Q:Z (what the Diamond PO template's VLOOKUPs read) is a static
-// copy of the PR sheet's ITEM_CODE(PACKING_BOX) A:J — a sheet formula can't
-// reach another spreadsheet. Box codes added on the PR side after that copy
-// are appended here before the fill, so the PDF picks them up.
-async function _syncDiamondPoItemCodes(sheets, items) {
-  const codes = [...new Set(items.map(it => String(it.itemCode || '').trim()).filter(Boolean))];
-  if (!codes.length) return;
+// ITEM_CODES!Q:Z (what the Diamond PO template's VLOOKUPs read) is a copy of
+// the PR sheet's ITEM_CODE(PACKING_BOX) A:J — a sheet formula can't reach
+// another spreadsheet. It is kept an exact mirror: whenever the two differ,
+// the whole block is rewritten from the PR side. Appending only new codes
+// was not enough — on 8 Dec 2026 the PR catalog's duplicate rows were
+// deleted and every PAC-B code renumbered, so the old copy still held the
+// old item under a reused code and the PO printed the wrong box (PR right,
+// PO wrong: product code 021-227 instead of 021-218).
+const DIAMOND_CODES_LAST_ROW = 6000;
+async function _syncDiamondPoItemCodes(sheets) {
   const [poRes, prRes] = await Promise.all([
-    sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'ITEM_CODES'!Q1:Q6000` }),
-    sheets.spreadsheets.values.get({ spreadsheetId: PR_SHEET_ID, range: `'ITEM_CODE(PACKING_BOX)'!A2:J6000` }),
+    sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'ITEM_CODES'!Q1:Z${DIAMOND_CODES_LAST_ROW}`, valueRenderOption: 'UNFORMATTED_VALUE' }),
+    sheets.spreadsheets.values.get({ spreadsheetId: PR_SHEET_ID, range: `'ITEM_CODE(PACKING_BOX)'!A1:J${DIAMOND_CODES_LAST_ROW}`, valueRenderOption: 'UNFORMATTED_VALUE' }),
   ]);
-  const poCol = poRes.data.values || [];
-  const have = new Set(poCol.map(r => String(r[0] || '').trim()).filter(Boolean));
-  const add = (prRes.data.values || []).filter(r => codes.includes(String(r[0] || '').trim()) && !have.has(String(r[0]).trim()));
-  if (!add.length) return;
-  let lastRow = poCol.length;
-  while (lastRow > 0 && !String(poCol[lastRow - 1]?.[0] || '').trim()) lastRow--;
+  const pad = (r) => Array.from({ length: 10 }, (_, k) => (r?.[k] ?? ''));
+  const trimEnd = (rows) => { let n = rows.length; while (n > 0 && pad(rows[n - 1]).every(v => v === '')) n--; return rows.slice(0, n).map(pad); };
+  const pr = trimEnd(prRes.data.values || []);
+  const po = trimEnd(poRes.data.values || []);
+  // A failed or empty read of the PR tab must never wipe the copy.
+  if (pr.length < 2 || !String(pr[1][0] || '').trim()) throw new Error("PR sheet's ITEM_CODE(PACKING_BOX) read back empty — Diamond PO item codes left as they were");
+  if (pr.length === po.length && pr.every((r, i) => r.every((v, k) => String(v) === String(po[i][k])))) return;
   await sheets.spreadsheets.values.update({
     spreadsheetId: PO_CREATION_SHEET_ID,
-    range: `'ITEM_CODES'!Q${lastRow + 1}:Z${lastRow + add.length}`,
-    valueInputOption: 'USER_ENTERED',
-    requestBody: { values: add.map(r => Array.from({ length: 10 }, (_, k) => r[k] ?? '')) },
+    range: `'ITEM_CODES'!Q1:Z${pr.length}`,
+    valueInputOption: 'RAW',
+    requestBody: { values: pr },
   });
-  console.log('[po-creation] ITEM_CODES!Q:Z: appended', add.map(r => r[0]).join(', '), 'from the PR box catalog');
+  if (po.length > pr.length) {
+    await sheets.spreadsheets.values.clear({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'ITEM_CODES'!Q${pr.length + 1}:Z${po.length}` });
+  }
+  const changed = pr.reduce((n, r, i) => n + (po[i] && r.every((v, k) => String(v) === String(po[i][k])) ? 0 : 1), 0);
+  console.log(`[po-creation] ITEM_CODES!Q:Z re-mirrored from the PR box catalog: ${pr.length - 1} codes, ${changed} rows changed, ${Math.max(0, po.length - pr.length)} cleared`);
 }
 
 async function _fillPoTemplateAndExport(sheets, cfg, form, poNoFormatted, sheetIdByTitle, approvalStamp, { checkLookups = false } = {}) {
@@ -9239,7 +9247,7 @@ async function _fillPoTemplateAndExport(sheets, cfg, form, poNoFormatted, sheetI
   // Here rather than in the create route: the approval re-stamp re-fills the
   // same template, and PO415 was approved (re-exported) with PAC-B-542/543
   // still missing from ITEM_CODES — blank description/size on the PDF.
-  if (tab === 'Diamond PO') await _syncDiamondPoItemCodes(sheets, cleanItems);
+  if (tab === 'Diamond PO') await _syncDiamondPoItemCodes(sheets);
   // The item block grows to fit (see _withItemRows); every cell below it is
   // addressed through `at` for the length of this fill.
   return _withItemRows(sheets, PO_CREATION_SHEET_ID, sourceSheetId, cfg.items, cleanItems.length, async (at, extra) => {

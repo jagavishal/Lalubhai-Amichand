@@ -37,6 +37,9 @@
      nahi), the line carries pay_reason and is paid the day rate for the
      hours worked — or the pieces, if they come to more.
 
+   Extra: a line may carry an extra ₹ amount on top (setting / die change
+     on the press or rolling machine), added to the line's amount.
+
    Import reads the norms workbooks themselves (upload, one or several
    files) and merges by dept + section + item + size + worker, so rows
    added or corrected here survive a re-import. The older "SPINNING (2)"
@@ -562,6 +565,9 @@ function mountProductionNorms(app, ctx) {
       const otAmount = dayRate && otHours ? r2(dayRate / baseHours * otHours) : 0;
       const timePay = dayRate * Math.min(hours, baseHours) / baseHours;
       const base = normId ? (payReason ? Math.max(qty * pcRate, timePay) : qty * pcRate) : timePay;
+      // Extra ₹ on top, typed by the HOD: a setting / die change on the press
+      // or the rolling machine is paid separately (Khurshid Alam, 8 Dec 2026).
+      const extra = r2(Math.min(100000, Math.max(0, num(l.extra))));
       return {
         id: `PE${stamp}${String(i).padStart(3, '0')}`, entry_date: date, dept, line_no: i + 1,
         worker: str(l.worker, 120).toUpperCase(), norm_id: normId,
@@ -570,8 +576,8 @@ function mountProductionNorms(app, ctx) {
         target: normPcs ? r4(normPcs * hours / normHours) : 0,
         // Norm lines: pieces × rate; time work (no norm): the day rate for up
         // to 8 hours. Either way overtime is added on top.
-        ot_hours: otHours, ot_amount: otAmount,
-        amount: r2(base + otAmount),
+        ot_hours: otHours, ot_amount: otAmount, extra,
+        amount: r2(base + otAmount + extra),
         remark: str(l.remark, 255),
       };
     }).filter((l) => l.worker || l.item || l.qty);

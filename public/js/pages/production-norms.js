@@ -144,7 +144,7 @@ window.Pages['production-norms'] = (() => {
     if (!same) l.size = c.some((r) => norm(r.size) === norm(l.size)) ? l.size : '';
   }
 
-  const blankLine = (worker = '') => ({ worker, item: '', size: '', hours: '', qty: '', remark: '', norm_id: '', norm_pcs: 0, norm_hours: 8, day_rate: 0, pc_rate: 0, section: '', pay_reason: '', op_rate: 0 });
+  const blankLine = (worker = '') => ({ worker, item: '', size: '', hours: '', qty: '', remark: '', norm_id: '', norm_pcs: 0, norm_hours: 8, day_rate: 0, pc_rate: 0, section: '', pay_reason: '', op_rate: 0, extra: '' });
   const lineCalc = (l) => {
     const hours = Number(l.hours) || Number(l.norm_hours) || 8;
     const target = l.norm_pcs ? l.norm_pcs * hours / (l.norm_hours || 8) : 0;
@@ -161,7 +161,9 @@ window.Pages['production-norms'] = (() => {
     // pieces if they come to more.
     const base = l.norm_id ? (l.pay_reason ? Math.max(piece, timePay) : piece) : timePay;
     const topUp = l.norm_id && l.pay_reason ? Math.max(0, timePay - piece) : 0;
-    return { target, eff: target ? qty / target * 100 : 0, amount: base + ot, ot, otHours, topUp };
+    // Extra ₹ (setting / die change) is added on top, as on the server.
+    const extra = Math.max(0, Number(l.extra) || 0);
+    return { target, eff: target ? qty / target * 100 : 0, amount: base + ot + extra, ot, otHours, topUp, extra };
   };
 
   /* ── Render ───────────────────────────────────────────────────────── */
@@ -242,6 +244,7 @@ window.Pages['production-norms'] = (() => {
             ${PAY_REASONS.map((r) => `<option value="${esc(r)}"${r === l.pay_reason ? ' selected' : ''}>Full time · ${esc(PAY_LABEL[r] || r)}</option>`).join('')}</select>
             ${l.pay_reason ? `<input data-f="remark" data-i="${i}" value="${esc(l.remark || '')}" placeholder="${l.pay_reason === 'OTHER' ? 'reason (zaroori)' : 'remark (optional)'}" style="margin-top:4px;" />` : ''}`
           : `<span class="pn-sub">${l.item ? 'time work' : ''}</span>`}</td>
+        <td style="width:84px;"><input data-f="extra" data-i="${i}" value="${esc(l.extra || '')}" type="number" min="0" step="1" placeholder="₹ 0" title="Setting / die change ya koi aur extra paisa — amount mein jud jayega" style="text-align:right;" /></td>
         <td class="num" data-c="amt-${i}">${amtCell(c2)}</td>
         <td style="width:36px;"><button class="pn-ico" data-del="${i}" title="Line hatao">✕</button></td>
       </tr>`;
@@ -258,8 +261,8 @@ window.Pages['production-norms'] = (() => {
       <div class="pn-card" style="padding:0;overflow:hidden;">
         <div style="overflow-x:auto;">
           <table class="pn-grid">
-            <thead><tr><th>#</th><th>Worker</th><th>Item</th><th>Size</th><th>Hours</th><th>Qty (pcs)</th><th class="num">Target</th><th class="num">Eff.</th><th class="num">Rate / pc</th><th>Pay</th><th class="num">Amount</th><th></th></tr></thead>
-            <tbody>${rows || `<tr><td colspan="12" style="padding:34px;text-align:center;color:#94a3b8;">“+ Line” dabao — worker, item, size aur qty daalo. Target, efficiency aur amount apne aap.</td></tr>`}</tbody>
+            <thead><tr><th>#</th><th>Worker</th><th>Item</th><th>Size</th><th>Hours</th><th>Qty (pcs)</th><th class="num">Target</th><th class="num">Eff.</th><th class="num">Rate / pc</th><th>Pay</th><th class="num" title="Setting / die change ka extra paisa">Extra ₹</th><th class="num">Amount</th><th></th></tr></thead>
+            <tbody>${rows || `<tr><td colspan="13" style="padding:34px;text-align:center;color:#94a3b8;">“+ Line” dabao — worker, item, size aur qty daalo. Target, efficiency aur amount apne aap.</td></tr>`}</tbody>
           </table>
         </div>
         <div style="display:flex;gap:8px;padding:10px 16px;border-top:1px solid #f1f5f9;"><button id="pn-add" class="btn-primary btn-sm">+ Line</button></div>
@@ -270,7 +273,7 @@ window.Pages['production-norms'] = (() => {
       <div id="pn-wsum"></div>`;
   }
 
-  const amtCell = (c) => `<b>${c.amount ? rs(c.amount) : '—'}</b>${c.topUp ? `<div class="pn-sub" style="color:#0891b2;">full time (+${rs(c.topUp)})</div>` : ''}${c.ot ? `<div class="pn-sub" style="color:#7c3aed;">+${rs(c.ot)} OT (${c.otHours} hr)</div>` : ''}`;
+  const amtCell = (c) => `<b>${c.amount ? rs(c.amount) : '—'}</b>${c.topUp ? `<div class="pn-sub" style="color:#0891b2;">full time (+${rs(c.topUp)})</div>` : ''}${c.ot ? `<div class="pn-sub" style="color:#7c3aed;">+${rs(c.ot)} OT (${c.otHours} hr)</div>` : ''}${c.extra ? `<div class="pn-sub" style="color:#b45309;">+${rs(c.extra)} extra</div>` : ''}`;
 
   function refreshTotals() {
     let qty = 0, amt = 0;
@@ -515,7 +518,8 @@ window.Pages['production-norms'] = (() => {
     const detail = H.table(['Date', 'Department', 'Worker', 'Item', 'Size', { label: 'Hrs', align: 'right' }, { label: 'Qty', align: 'right' }, { label: 'Target', align: 'right' }, { label: 'Eff.', align: 'right' }, { label: 'Rate/pc', align: 'right' }, { label: 'Amount', align: 'right' }],
       lines.map((l) => [esc(H.fmtDate(l.entry_date)), esc(l.dept), `<b>${esc(l.worker)}</b>`, esc(l.item), esc(l.size || ''), l.hours, n0(l.qty), l.target ? n0(l.target) : '—',
         effPill(l.target ? l.qty / l.target * 100 : 0), l.pc_rate ? rate(l.pc_rate) : '—',
-        rs(l.amount) + (l.pay_reason ? `<div class="pn-sub" style="color:#0891b2;">full time · ${esc(PAY_LABEL[l.pay_reason] || l.pay_reason)}</div>` : '')]),
+        rs(l.amount) + (l.pay_reason ? `<div class="pn-sub" style="color:#0891b2;">full time · ${esc(PAY_LABEL[l.pay_reason] || l.pay_reason)}</div>` : '')
+          + (Number(l.extra) ? `<div class="pn-sub" style="color:#b45309;">incl. +${rs(l.extra)} extra</div>` : '')]),
       { empty: 'Koi line nahi', maxHeight: '560px' });
     return `${bar}${tiles}
       <div class="pn-card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -565,11 +569,11 @@ window.Pages['production-norms'] = (() => {
         [], ['TOTAL', '', '', sum.reduce((s, w) => s + w.qty, 0), Math.round(sum.reduce((s, w) => s + w.target, 0)), '', r2(sum.reduce((s, w) => s + w.amount, 0))]]);
       ws1['!cols'] = [24, 30, 7, 10, 11, 12, 14].map((w) => ({ wch: w }));
       const ws2 = XLSX.utils.aoa_to_sheet([[title], [],
-        ['DATE', 'DEPARTMENT', 'WORKER', 'ITEM', 'SIZE', 'HOURS', 'QTY (PCS)', '8 HRS NORM', 'TARGET', 'EFFICIENCY %', 'RATE PER DAY', 'PER PCS RATE', 'OT HRS', 'OT (Rs.)', 'PAID AS', 'AMOUNT (Rs.)', 'REMARK'],
+        ['DATE', 'DEPARTMENT', 'WORKER', 'ITEM', 'SIZE', 'HOURS', 'QTY (PCS)', '8 HRS NORM', 'TARGET', 'EFFICIENCY %', 'RATE PER DAY', 'PER PCS RATE', 'OT HRS', 'OT (Rs.)', 'EXTRA (Rs.)', 'PAID AS', 'AMOUNT (Rs.)', 'REMARK'],
         ...lines.map((l) => [l.entry_date, l.dept, l.worker, l.item, l.size, l.hours, l.qty, l.norm_pcs || '', l.target ? Math.round(l.target) : '', l.target ? Math.round(l.qty / l.target * 100) : '',
-          l.day_rate || '', l.pc_rate ? Math.round(l.pc_rate * 10000) / 10000 : '', l.ot_hours || '', l.ot_amount || '',
+          l.day_rate || '', l.pc_rate ? Math.round(l.pc_rate * 10000) / 10000 : '', l.ot_hours || '', l.ot_amount || '', l.extra || '',
           l.pay_reason ? `FULL TIME - ${l.pay_reason}` : (l.norm_id ? 'PCS' : 'TIME WORK'), r2(l.amount), l.remark || ''])]);
-      ws2['!cols'] = [11, 26, 20, 34, 10, 7, 10, 11, 9, 11, 11, 11, 8, 10, 22, 12, 20].map((w) => ({ wch: w }));
+      ws2['!cols'] = [11, 26, 20, 34, 10, 7, 10, 11, 9, 11, 11, 11, 8, 10, 11, 22, 12, 20].map((w) => ({ wch: w }));
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws1, 'Worker-wise');
       XLSX.utils.book_append_sheet(wb, ws2, 'Detail');
