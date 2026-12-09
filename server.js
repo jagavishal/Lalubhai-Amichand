@@ -9507,6 +9507,19 @@ app.post('/api/po-creation', requireAuth, sheetSerialised('po', async (req, res)
     // this is just another tab in it, same pattern as the existing Monitoring/
     // Web App Log tabs already used elsewhere in this app).
     const sessUser = req.session?.user;
+    // The snapshot keeps each line's description / size as they were on the
+    // day the PO was made. Item codes get renumbered in the ITEM_CODES tab
+    // (PO468, 9 Dec 2026: SKU 901 was "ALUM ZARA PATTI" on the PO, now it is
+    // a V belt), and GRN used to look the code up afresh and show the wrong
+    // item. GRN prefers these stored values (see /api/grn-creation/po-list).
+    try {
+      const cat = new Map((await _loadPoItemCatalog(tab).catch(() => []))
+        .map(c => [String(c.code || '').trim().toLowerCase(), c]));
+      cleanItems = cleanItems.map(it => {
+        const c = cat.get(String(it?.itemCode || '').trim().toLowerCase());
+        return c ? { ...it, description: it.description || c.description || '', size: it.size || c.size || '' } : it;
+      });
+    } catch (e) { console.error('[po-creation] description snapshot skipped:', e.message); }
     // "PR No" is appended at the end (not inserted after "PO No") so the
     // column positions of every already-logged row stay valid — this column
     // was added later, on top of an already-populated log tab.
