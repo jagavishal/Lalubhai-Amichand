@@ -340,9 +340,13 @@ window.Pages['pr-creation'] = (() => {
       });
       if (!result) return;
       ctx.input.value = result.code;
-      ctx.previewDesc.textContent = result.description || '—';
-      ctx.previewSize.textContent = result.size || '—';
-      _setSticker(ctx.input.closest('.pcr-item-row'), result.stickerSize);
+      const row = ctx.input.closest('.pcr-item-row');
+      if (_hasBoxSize()) row._bsCat = { description: result.description || '', size: result.size || '' };
+      if (row.dataset.bsManual !== '1') {
+        ctx.previewDesc.textContent = result.description || '—';
+        ctx.previewSize.textContent = result.size || '—';
+        _setSticker(row, result.stickerSize);
+      }
       ctx.dd.style.display = 'none';
       _closeAddItemModal();
       Utils.showToast('Item added — you can now use it right away', 'success');
@@ -370,7 +374,7 @@ window.Pages['pr-creation'] = (() => {
           const matches = await res.json();
           const addNewHtml = '<div class="pcr-item-add-new" style="padding:8px 12px;font-size:12.5px;cursor:pointer;font-weight:700;color:var(--color-primary);'
             + (matches.length ? 'border-top:1px solid #e2e8f0;' : '') + '">+ Add' + (q ? ' "' + esc(q) + '"' : '') + ' as new item</div>';
-          dd.innerHTML = matches.map(m => '<div class="pcr-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.code) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-sticker="' + esc(m.stickerSize || '') + '" data-boxsize="' + esc(m.boxSize || '') + '">'
+          dd.innerHTML = matches.map(m => '<div class="pcr-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.code) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-sticker="' + esc(m.stickerSize || '') + '" data-boxsize="' + esc(m.boxSize || '') + '" data-spec="' + esc(m.spec ? JSON.stringify(m.spec) : '') + '">'
             + '<b>' + esc(m.code) + '</b> — ' + esc(m.description) + (m.size ? ' (' + esc(m.size) + ')' : '')
             + (m.stickerSize ? ' <span style="color:#94a3b8;">· Sticker ' + esc(m.stickerSize) + '</span>' : '')
             + (m.boxSize ? ' <span style="color:#94a3b8;">· Box ' + esc(m.boxSize) + '</span>' : '') + '</div>').join('') + addNewHtml;
@@ -392,11 +396,17 @@ window.Pages['pr-creation'] = (() => {
       const opt = e.target.closest('.pcr-item-opt');
       if (!opt) return;
       input.value = opt.dataset.code;
+      dd.style.display = 'none';
+      // A "Manual spec" line takes the pick's spec into its inputs instead.
+      if (_hasBoxSize()) {
+        let spec = null; try { spec = JSON.parse(opt.dataset.spec || 'null'); } catch {}
+        window.BoxSpec.setCatalog(row, () => _boxCells(row), spec || { description: opt.dataset.desc, size: opt.dataset.size });
+        if (row.dataset.bsManual === '1') return;
+      }
       previewDesc.textContent = opt.dataset.desc || '—';
       previewSize.textContent = opt.dataset.size || '—';
       _setSticker(row, opt.dataset.sticker);
       _setBoxSize(row, opt.dataset.boxsize);
-      dd.style.display = 'none';
     });
     window.addEventListener('scroll', (e) => { if (e.target !== dd) dd.style.display = 'none'; }, { capture: true, signal: window.Router.pageSignal() });
     document.addEventListener('click', (e) => { if (e.target !== input) dd.style.display = 'none'; }, { signal: window.Router.pageSignal() });
@@ -459,6 +469,10 @@ window.Pages['pr-creation'] = (() => {
   // chahiye"): it comes from the item master (cols E/F/G), the same source
   // the sheet's BOX SIZE VLOOKUP prints into the PDF.
   function _hasBoxSize() { return _format === 'PACKING_BOX'; }
+  // The cells a "Manual spec" box line turns into inputs (box-spec.js).
+  function _boxCells(row) {
+    return { desc: row.querySelector('.pcr-item-desc'), size: row.querySelector('.pcr-item-size'), box: row.querySelector('.pcr-item-boxsize') };
+  }
   function _setBoxSize(row, value) {
     const cell = row && row.querySelector('.pcr-item-boxsize');
     if (cell) cell.textContent = value || '—';
@@ -475,6 +489,7 @@ window.Pages['pr-creation'] = (() => {
       + '<td class="pcr-c-code" data-label="Item No." style="padding:6px;min-width:150px;position:relative;">'
         + '<input type="text" class="pcr-item-code" autocomplete="off" placeholder="Item No.…" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;" />'
         + '<div class="pcr-item-dd" style="display:none;position:fixed;z-index:50;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:220px;overflow-y:auto;"></div>'
+        + (_hasBoxSize() ? window.BoxSpec.toggleHtml() : '')
       + '</td>'
       + '<td style="padding:6px;min-width:140px;font-size:12px;color:#64748b;" class="pcr-item-desc pcr-c-wide" data-label="Description">—</td>'
       + '<td style="padding:6px;min-width:90px;font-size:12px;color:#64748b;" class="pcr-item-size" data-label="Size">—</td>'
@@ -510,6 +525,7 @@ window.Pages['pr-creation'] = (() => {
 
   function _bindItemRow(rowEl) {
     _bindItemCodeInput(rowEl.querySelector('.pcr-item-code'));
+    if (_hasBoxSize()) window.BoxSpec.bind(rowEl, () => _boxCells(rowEl));
     const removeBtn = rowEl.querySelector('.pcr-item-remove');
     removeBtn.addEventListener('click', () => {
       const tbody = document.getElementById('pcr-items-tbody');
@@ -548,6 +564,8 @@ window.Pages['pr-creation'] = (() => {
     return Array.from(document.querySelectorAll('#pcr-items-tbody .pcr-item-row')).map(row => {
       const item = { itemCode: row.querySelector('.pcr-item-code').value.trim() };
       fields.forEach(f => { item[f.key] = row.querySelector('[data-field="' + f.key + '"]').value.trim(); });
+      // A "Manual spec" box line carries its typed spec (box-spec.js).
+      if (_hasBoxSize()) Object.assign(item, window.BoxSpec.collect(row));
       return item;
     }).filter(it => it.itemCode);
   }
@@ -606,6 +624,8 @@ window.Pages['pr-creation'] = (() => {
     if (!body.requestedBy) { Utils.showToast('Requested By is required', 'error'); return; }
     if (!party) { Utils.showToast(PARTY_LABEL[_format] + ' is required', 'error'); return; }
     if (!body.items.length) { Utils.showToast('Add at least one item', 'error'); return; }
+    const specBad = body.items.find(it => it.error);
+    if (specBad) { Utils.showToast((specBad.itemCode || 'A line') + ': ' + specBad.error, 'error'); return; }
     if (_vendors.length && !_matchVendor(party)) {
       const ok = await Utils.showConfirm('"' + party + '" is not in Vendor Details, so the PO raised from this PR will print without the vendor\'s address. Use "Add to Vendor Details" under the vendor box first, or create the PR anyway?', { title: 'Vendor not in Vendor Details', confirmText: 'Create anyway' });
       if (!ok) { _paintPartyHint(); document.getElementById('pcr-party')?.focus(); return; }
@@ -714,6 +734,7 @@ window.Pages['pr-creation'] = (() => {
                 desc.textContent = list[0].description || '—';
                 const size = row.querySelector('.pcr-item-size'); if (size) size.textContent = list[0].size || '—';
                 _setBoxSize(row, list[0].boxSize);
+                if (_hasBoxSize()) row._bsCat = window.BoxSpec.fromCatalog(list[0].spec || list[0]);
                 _setSticker(row, list[0].stickerSize);
               }
             }).catch(() => {});

@@ -28,6 +28,10 @@ window.Pages['po-creation'] = (() => {
   const ITEM_KEY_FIELD = { PurchaseOrder: 'itemCode', 'ENR PO': 'itemCode', 'Diamond PO': 'itemCode', 'Service PO': 'description' };
 
   function _isManual() { return MANUAL_FORMATS.includes(_format); }
+  // Diamond PO box lines can carry a hand-typed box spec (box-spec.js); its
+  // inputs replace the Description / Size preview cells.
+  function _isBox() { return _format === 'Diamond PO'; }
+  function _boxCells(row) { return { desc: row.querySelector('.poc-item-desc'), size: row.querySelector('.poc-item-size') }; }
 
   // Departments are the app-wide master list (Utils' shared cache, primed from
   // /api/po-creation/masters and served by GET /api/departments) — the same one
@@ -140,7 +144,9 @@ window.Pages['po-creation'] = (() => {
   const PR_ITEM_MAPPERS = {
     'Purchase Requisition': it => ({ itemCode: it.itemCode || '', hsnCode: '', uom: it.uom || '', qty: it.qtyRequired || '', unitPrice: it.lastUnitPrice || '', gst: it.tax || '' }),
     'PURCHASE REQUISITION(PACKING_STICKER)': it => ({ itemCode: it.itemCode || '', customerCodeRef: '', barcode: '', stickerQty: it.stickerQty || '', rate: it.rate || '', taxPercent: '' }),
-    'PURCHASE REQUISITION(PACKING_BOX)': it => ({ itemCode: it.itemCode || '', boxQty: it.boxQty || '', boxRate: it.boxRate || '', plateQty: it.plateQty || '', plateRate: it.plateRate || '' }),
+    // A PR line typed with a manual box spec brings that spec along.
+    'PURCHASE REQUISITION(PACKING_BOX)': it => ({ itemCode: it.itemCode || '', boxQty: it.boxQty || '', boxRate: it.boxRate || '', plateQty: it.plateQty || '', plateRate: it.plateRate || '',
+      ...(it.manual ? { manual: true, ...Object.fromEntries(window.BoxSpec.FIELDS.map(f => [f, it[f] || ''])) } : {}) }),
     // ALU PRs are raised before a vendor has quoted anything, so the requester
     // routinely leaves Rate as a literal "-" placeholder (confirmed on the live
     // sheet — every ALU PR item logged has rate:"-"). Passed through as-is,
@@ -488,8 +494,10 @@ window.Pages['po-creation'] = (() => {
       const mapped = mapper(it);
       const codeInput = row.querySelector('.poc-item-code');
       if (codeInput) { codeInput.value = mapped.itemCode || ''; codeInput.readOnly = true; codeInput.style.cssText += READONLY_FIELD_STYLE; }
+      // The PR's own manual box spec — shown as inputs, still editable here.
+      if (mapped.manual && _isBox()) window.BoxSpec.paint(row, _boxCells(row), true, mapped);
       Object.entries(mapped).forEach(([field, val]) => {
-        if (field === 'itemCode') return;
+        if (field === 'itemCode' || field === 'manual' || window.BoxSpec.FIELDS.includes(field)) return;
         const fieldInput = row.querySelector('[data-field="' + field + '"]');
         if (!fieldInput) return;
         fieldInput.value = val;
@@ -640,7 +648,11 @@ window.Pages['po-creation'] = (() => {
       if (!res.ok) return;
       const matches = await res.json();
       const exact = matches.find(m => m.code.toLowerCase() === q.toLowerCase());
-      if (exact) { previewDesc.textContent = exact.description || '—'; previewSize.textContent = exact.size || '—'; _applyItemFill(row, exact.fill); }
+      if (!exact) return;
+      // A "Manual spec" box line keeps its inputs; the catalog is only remembered.
+      if (_isBox()) row._bsCat = window.BoxSpec.fromCatalog(exact.spec || exact);
+      if (row.dataset.bsManual === '1') return;
+      previewDesc.textContent = exact.description || '—'; previewSize.textContent = exact.size || '—'; _applyItemFill(row, exact.fill);
     } catch {}
   }
 
@@ -674,7 +686,7 @@ window.Pages['po-creation'] = (() => {
           if (!res.ok) return;
           const matches = await res.json();
           if (!matches.length) { dd.style.display = 'none'; return; }
-          dd.innerHTML = matches.map(m => '<div class="poc-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.code) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-fill="' + esc(JSON.stringify(m.fill || null)) + '">'
+          dd.innerHTML = matches.map(m => '<div class="poc-item-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-code="' + esc(m.code) + '" data-desc="' + esc(m.description) + '" data-size="' + esc(m.size) + '" data-fill="' + esc(JSON.stringify(m.fill || null)) + '" data-spec="' + esc(m.spec ? JSON.stringify(m.spec) : '') + '">'
             + '<b>' + esc(m.code) + '</b> — ' + esc(m.description) + (m.size ? ' (' + esc(m.size) + ')' : '') + '</div>').join('');
           const rect = input.getBoundingClientRect();
           dd.style.top = (rect.bottom + 3) + 'px'; dd.style.left = rect.left + 'px'; dd.style.width = Math.max(rect.width, 260) + 'px';
@@ -688,10 +700,16 @@ window.Pages['po-creation'] = (() => {
       const opt = e.target.closest('.poc-item-opt');
       if (!opt) return;
       input.value = opt.dataset.code;
+      dd.style.display = 'none';
+      // A "Manual spec" box line takes the pick's spec into its inputs instead.
+      if (_isBox()) {
+        let spec = null; try { spec = JSON.parse(opt.dataset.spec || 'null'); } catch {}
+        window.BoxSpec.setCatalog(row, () => _boxCells(row), spec || { description: opt.dataset.desc, size: opt.dataset.size });
+        if (row.dataset.bsManual === '1') return;
+      }
       previewDesc.textContent = opt.dataset.desc || '—';
       previewSize.textContent = opt.dataset.size || '—';
       try { _applyItemFill(row, JSON.parse(opt.dataset.fill || 'null')); } catch {}
-      dd.style.display = 'none';
     });
     // Typing an exact, valid code and tabbing/clicking away — without ever
     // opening the suggestion dropdown — used to leave Description/Size stuck
@@ -805,6 +823,7 @@ window.Pages['po-creation'] = (() => {
     return '<td class="poc-c-code" data-label="' + esc(ITEM_CODE_LABEL[_format]) + '" style="padding:6px;min-width:150px;position:relative;">'
         + '<input type="text" class="poc-item-code" autocomplete="off" placeholder="' + esc(ITEM_CODE_LABEL[_format]) + '…" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;" />'
         + '<div class="poc-item-dd" style="display:none;position:fixed;z-index:50;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:220px;overflow-y:auto;"></div>'
+        + (_isBox() ? window.BoxSpec.toggleHtml() : '')
       + '</td>'
       + '<td style="padding:6px;min-width:140px;font-size:12px;color:#64748b;" class="poc-item-desc poc-c-wide" data-label="Description">—</td>'
       + '<td style="padding:6px;min-width:90px;font-size:12px;color:#64748b;" class="poc-item-size" data-label="Size">—</td>';
@@ -855,6 +874,7 @@ window.Pages['po-creation'] = (() => {
     // Manual formats have no catalog behind them — nothing to look up, so no
     // typeahead to bind (and no .poc-item-dd/desc/size cells for it to drive).
     if (!_isManual()) _bindItemCodeInput(rowEl.querySelector('.poc-item-code'));
+    if (_isBox()) window.BoxSpec.bind(rowEl, () => _boxCells(rowEl));
     const removeBtn = rowEl.querySelector('.poc-item-remove');
     removeBtn.addEventListener('click', () => {
       const tbody = document.getElementById('poc-items-tbody');
@@ -1186,6 +1206,7 @@ window.Pages['po-creation'] = (() => {
     return Array.from(document.querySelectorAll('#poc-items-tbody .poc-item-row')).map(row => {
       const item = { [keyField]: row.querySelector('.poc-item-code').value.trim() };
       fields.forEach(f => { item[f.key] = row.querySelector('[data-field="' + f.key + '"]').value.trim(); });
+      if (_isBox()) Object.assign(item, window.BoxSpec.collect(row));
       return item;
     }).filter(it => it[keyField]);
   }
@@ -1274,6 +1295,8 @@ window.Pages['po-creation'] = (() => {
     }
     if (!poMadeBy) { Utils.showToast('PO Made By is required', 'error'); return; }
     if (!items.length) { Utils.showToast(_isManual() ? 'Add at least one service line' : 'Add at least one item', 'error'); return; }
+    const specBad = items.find(it => it.error);
+    if (specBad) { Utils.showToast((specBad.itemCode || 'A line') + ': ' + specBad.error, 'error'); return; }
 
     const btn = document.getElementById('poc-submit-btn');
     btn.disabled = true; btn.textContent = 'Creating…';

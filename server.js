@@ -8497,7 +8497,10 @@ const PO_FORMAT_CONFIG = {
     // from the total). The header formulas' spill still lines up row-for-row
     // with column A, so row 27 picks up description/size/total as normal.
     items: { firstRow: 27, lastRow: 55, clearCols: ['A', 'J'], fields: { itemCode: 'A', customerCodeRef: 'D', barcode: 'E', stickerQty: 'G', rate: 'H', taxPercent: 'I' },
-      lookupCols: { description: 'B', size: 'C' } },
+      // Description only, like PurchaseOrder: a sticker line can rightly have
+      // no size — PAC-S-337 "BOX STICKER DESIGN CHARGE" is a charge, not a
+      // sticker, and its PO was refused (Khurshid, 9 Dec 2026).
+      lookupCols: { description: 'B' } },
     summary: { fields: { shipping: 'J57', other: 'J58', discountPercent: 'I59' }, totalCell: 'J60' },
     approvalCell: 'H66',   // the H66:J69 signature merge above "Director/Authorized Signatory"
     // Under the vendor's address (A19:C19, empty on the template) — the spot
@@ -8580,7 +8583,9 @@ const PO_ITEM_CATALOG_RANGE = {
   // (code/description/size) from the PR spreadsheet's own
   // 'ITEM_CODE(PACKING_BOX)' tab instead — same catalog, same 989 rows,
   // just the one place it's actually kept up to date (see PR_ITEM_CATALOG_RANGE.PACKING_BOX).
-  'Diamond PO': { spreadsheetId: PR_SHEET_ID, tab: 'ITEM_CODE(PACKING_BOX)', range: 'A2:C989' },
+  // Through J for the whole box spec (see BOX_SPEC_FIELDS), used by a line
+  // switched to "Manual spec".
+  'Diamond PO': { spreadsheetId: PR_SHEET_ID, tab: 'ITEM_CODE(PACKING_BOX)', range: 'A2:J6000' },
 };
 
 let _poItemCatalogCache = {}; // format -> { at, rows: [{code,description,size}] }
@@ -8614,6 +8619,13 @@ async function _loadPoItemCatalog(format) {
       const customerCodeRef = String(m?.customerCodeRef || raw[i][7] || '').trim();
       const barcode = String(m?.barcode || '').trim();
       if (customerCodeRef || barcode) row.fill = { customerCodeRef, barcode };
+    });
+  }
+  if (format === 'Diamond PO') {
+    const raw = (result.data.values || []).filter(r => r[0]);
+    rows.forEach((row, i) => {
+      const t = (k) => String(raw[i][k] ?? '').trim();
+      row.spec = { description: t(1), size: t(2), packing: t(3), boxL: t(4), boxW: t(5), boxH: t(6), customerCodeRef: t(8), barcode: t(9) };
     });
   }
   _poItemCatalogCache[format] = { at: Date.now(), rows };
@@ -9248,6 +9260,14 @@ async function _fillPoTemplateAndExport(sheets, cfg, form, poNoFormatted, sheetI
   // same template, and PO415 was approved (re-exported) with PAC-B-542/543
   // still missing from ITEM_CODES — blank description/size on the PDF.
   if (tab === 'Diamond PO') await _syncDiamondPoItemCodes(sheets);
+  // Manual box spec on any line: labels in the header, every line's spec as
+  // values; otherwise the lookups are (re)written. See BOX_SPEC_LAYOUT.
+  let boxSpecs = null;
+  if (tab === 'Diamond PO') {
+    const manual = cleanItems.some(it => it.manual);
+    await _setBoxSpecHeaders(sheets, PO_CREATION_SHEET_ID, tab, BOX_SPEC_LAYOUT.po, manual);
+    if (manual) boxSpecs = await _boxSpecsFor(cleanItems);
+  }
   // The item block grows to fit (see _withItemRows); every cell below it is
   // addressed through `at` for the length of this fill.
   return _withItemRows(sheets, PO_CREATION_SHEET_ID, sourceSheetId, cfg.items, cleanItems.length, async (at, extra) => {
@@ -9330,6 +9350,7 @@ async function _fillPoTemplateAndExport(sheets, cfg, form, poNoFormatted, sheetI
         put(`${col}${row}`, PO_TEXT_ITEM_FIELDS.has(field) ? raw : _cleanPoItemNum(raw));
       });
     });
+    if (boxSpecs) _boxSpecPuts(put, BOX_SPEC_LAYOUT.po, boxSpecs, cfg.items.firstRow);
 
     if (data.length) {
       await sheets.spreadsheets.values.batchUpdate({
@@ -9445,8 +9466,13 @@ app.post('/api/po-creation', requireAuth, sheetSerialised('po', async (req, res)
     // A line "exists" if its identity column is filled — Item Code on the three
     // goods formats, Description on Service PO (which has no item codes at all).
     const keyField = cfg.items.keyField || 'itemCode';
-    const cleanItems = (Array.isArray(items) ? items : []).filter(it => it && String(it[keyField] || '').trim());
+    let cleanItems = (Array.isArray(items) ? items : []).filter(it => it && String(it[keyField] || '').trim());
     if (!cleanItems.length) return res.status(400).json({ error: 'Add at least one item' });
+    if (cfg.tabName === 'Diamond PO') {
+      cleanItems = _normBoxItems(cleanItems);
+      const missing = _boxSpecMissing(cleanItems);
+      if (missing) return res.status(400).json({ error: missing });
+    }
     // The template has a fixed number of item rows and anything past the last
     // one used to be dropped without a word — the user was told the PO had
     // been created while lines were missing from the PDF and from the log's own
@@ -9879,9 +9905,108 @@ const PR_ITEM_CATALOG_RANGE = {
   // template's own BOX SIZE columns VLOOKUP into the printed PDF ("Packing
   // box mai Box size bhi aani chahiye"); the item picker shows the same so
   // it's visible before the PDF exists, same reasoning as PACKING_STICKER.
-  PACKING_BOX: { tab: 'ITEM_CODE(PACKING_BOX)', range: 'A2:G989' },
+  // Through J: I/J are the customer code and barcode, D the packing per box —
+  // the whole spec, so a line switched to "Manual spec" starts from it.
+  PACKING_BOX: { tab: 'ITEM_CODE(PACKING_BOX)', range: 'A2:J6000' },
   ALU: { tab: 'ITEM_CODE(ALU)', range: 'A2:C2103' },
 };
+
+// ── Box specification typed by hand (Packing Box PR, Diamond PO) ────────────
+// Both templates fill Description / Size / Customer code / Barcode / Packing
+// per box / Box size with ARRAYFORMULA VLOOKUPs spilled from the header row,
+// so a value typed into one item row would break the whole column (#REF!).
+// When any line of a PR/PO carries a manual spec ("BOX KE PR AND PO ME BOX
+// SPECIFICATION KA MANUAL ENTRY KE LIYE OPTION DIJIYE", Khurshid, 9 Dec
+// 2026), those header cells get their plain label instead, and every line's
+// spec is written as values — typed ones for manual lines, the catalog's for
+// the rest. Every other fill writes the formulas back, so the template keeps
+// working the old way. Written before the item block grows (_withItemRows),
+// so the formulas' ranges are the template's own.
+const BOX_SPEC_FIELDS = ['description', 'size', 'customerCodeRef', 'barcode', 'packing', 'boxL', 'boxW', 'boxH'];
+const BOX_SPEC_LAYOUT = {
+  pr: {
+    headers: [
+      ['B6', `={"PURCHASE DESCRIPTION"; IFNA(ARRAYFORMULA(VLOOKUP(A7:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 2, FALSE)))}`, 'PURCHASE DESCRIPTION'],
+      ['C6', `={"SIZE"; IFNA(ARRAYFORMULA(VLOOKUP(A7:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 3, FALSE)))}`, 'SIZE'],
+      ['D6', `={"CUSTOMER CODE/ REF. NO."; IFNA(ARRAYFORMULA(VLOOKUP(A7:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$J$869, 9, FALSE)))}`, 'CUSTOMER CODE/ REF. NO.'],
+      ['E6', `={"BARCODE NO."; IFNA(ARRAYFORMULA(VLOOKUP(A7:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$J$869, 10, FALSE)))}`, 'BARCODE NO.'],
+      ['F6', `={"PACKING PER BOX PCS/SET"; IFNA(ARRAYFORMULA(VLOOKUP(A7:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 4, FALSE)))}`, 'PACKING PER BOX PCS/SET'],
+      ['G7', `={"L"; IFNA(ARRAYFORMULA(VLOOKUP(A8:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 5, FALSE)))}`, 'L'],
+      ['H7', `={"W"; IFNA(ARRAYFORMULA(VLOOKUP(A8:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 6, FALSE)))}`, 'W'],
+      ['I7', `={"H"; IFNA(ARRAYFORMULA(VLOOKUP(A8:A22, 'ITEM_CODE(PACKING_BOX)'!$A$1:$G$869, 7, FALSE)))}`, 'H'],
+    ],
+    cols: { description: 'B', size: 'C', customerCodeRef: 'D', barcode: 'E', packing: 'F', boxL: 'G', boxW: 'H', boxH: 'I' },
+  },
+  po: {
+    headers: [
+      ['B25', '={"PURCHASE / SERVICE DESCRIPTION";IFNA(ARRAYFORMULA(VLOOKUP(A26:A55,ITEM_CODES!$Q$1:$Z$1001008,2,false)))}', 'PURCHASE / SERVICE DESCRIPTION'],
+      ['C25', '={"SIZE";IFNA(ARRAYFORMULA(VLOOKUP(A26:A55,ITEM_CODES!$Q$1:$Z$1001008,3,false)))}', 'SIZE'],
+      ['D25', '={"CUSTOMER CODE/REF. NO.";IFNA(ARRAYFORMULA(VLOOKUP(A26:A55,ITEM_CODES!$Q$1:$Z$1001008,9,false)))}', 'CUSTOMER CODE/REF. NO.'],
+      ['E25', '={"BARCODE";IFNA(ARRAYFORMULA(VLOOKUP(A26:A55,ITEM_CODES!$Q$1:$Z$1001008,10,false)))}', 'BARCODE'],
+      ['F25', '={"PACKING PER BOX PCS/SET";IFNA(ARRAYFORMULA(VLOOKUP(A26:A55,ITEM_CODES!$Q$1:$W$1001008,4,false)))}', 'PACKING PER BOX PCS/SET'],
+      ['G26', '={"L x W x H";IFNA(ARRAYFORMULA(VLOOKUP($A27:$A55, ITEM_CODES!$Q$1:$W$1001008, 5, false) & " x " &VLOOKUP($A27:$A55, ITEM_CODES!$Q$1:$W$1001008, 6, false) & " x " &VLOOKUP($A27:$A55, ITEM_CODES!$Q$1:$W$1001008, 7, false)))}', 'L x W x H'],
+    ],
+    cols: { description: 'B', size: 'C', customerCodeRef: 'D', barcode: 'E', packing: 'F', box: 'G' },
+  },
+};
+
+// Items as sent by the form: a manual line keeps its spec (trimmed), any
+// other line drops whatever spec fields came along with it.
+function _normBoxItems(items) {
+  return items.map((it) => {
+    const out = { ...it };
+    BOX_SPEC_FIELDS.forEach((f) => { delete out[f]; });
+    delete out.manual;
+    if (it.manual) {
+      out.manual = true;
+      BOX_SPEC_FIELDS.forEach((f) => { out[f] = String(it[f] ?? '').replace(/\s+/g, ' ').trim().slice(0, 200); });
+    }
+    return out;
+  });
+}
+// The first manual line with no Description or Size, as an error message.
+function _boxSpecMissing(items) {
+  const i = items.findIndex((it) => it.manual && (!it.description || !it.size));
+  return i < 0 ? '' : `Line ${i + 1} (${items[i].itemCode || 'no code'}): a manual box spec needs Description and Size`;
+}
+
+async function _setBoxSpecHeaders(sheets, spreadsheetId, tab, layout, manual) {
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId,
+    requestBody: { valueInputOption: 'USER_ENTERED', data: layout.headers.map(([a1, formula, label]) => ({ range: `'${tab}'!${a1}`, values: [[manual ? label : formula]] })) },
+  });
+}
+
+// Each line's spec: the typed one, or the catalog's (read fresh — a stale
+// cache could print a renumbered code's old box).
+async function _boxSpecsFor(items) {
+  delete _prItemCatalogCache.PACKING_BOX;
+  const cat = new Map((await _loadPrItemCatalog('PACKING_BOX')).map((m) => [String(m.code).trim().toLowerCase(), m]));
+  return items.map((it) => {
+    if (it.manual) return it;
+    const m = cat.get(String(it.itemCode || '').trim().toLowerCase());
+    return m ? m.spec : {};
+  });
+}
+
+// put(a1, value) for every spec cell of every line. Text goes in with a
+// leading "'" so a size like "3/4" or a barcode stays exactly as typed;
+// a plain number (packing, L/W/H) stays a number.
+function _boxSpecPuts(put, layout, specs, firstRow) {
+  const txt = (v) => { const s = String(v ?? '').trim(); return s ? "'" + s : ''; };
+  const numOrTxt = (v) => { const s = String(v ?? '').trim(); return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : txt(s); };
+  specs.forEach((s, i) => {
+    const row = firstRow + i;
+    const c = layout.cols;
+    put(`${c.description}${row}`, txt(s.description));
+    put(`${c.size}${row}`, txt(s.size));
+    put(`${c.customerCodeRef}${row}`, txt(s.customerCodeRef));
+    put(`${c.barcode}${row}`, txt(s.barcode));
+    put(`${c.packing}${row}`, numOrTxt(s.packing));
+    if (c.box) put(`${c.box}${row}`, txt([s.boxL, s.boxW, s.boxH].map((v) => String(v ?? '').trim()).filter(Boolean).join(' x ')));
+    else { put(`${c.boxL}${row}`, numOrTxt(s.boxL)); put(`${c.boxW}${row}`, numOrTxt(s.boxW)); put(`${c.boxH}${row}`, numOrTxt(s.boxH)); }
+  });
+}
 
 let _prItemCatalogCache = {}; // format -> { at, rows: [{code,description,size}] }
 
@@ -9910,6 +10035,8 @@ async function _loadPrItemCatalog(format) {
       }
       if (format === 'PACKING_BOX') {
         row.boxSize = [r[4], r[5], r[6]].map(v => String(v || '').trim()).filter(Boolean).join(' × ');
+        const t = (k) => String(r[k] ?? '').trim();
+        row.spec = { description: t(1), size: t(2), packing: t(3), boxL: t(4), boxW: t(5), boxH: t(6), customerCodeRef: t(8), barcode: t(9) };
       }
       return row;
     });
@@ -10092,8 +10219,14 @@ app.post('/api/pr-creation', requireAuth, sheetSerialised('pr', async (req, res)
     const department = await canonicalDept(departmentRaw);
     const party = vendorName || partyName || '';
     if (!requestedBy || !party) return res.status(400).json({ error: 'Requested By and ' + cfg.partyLabel + ' are required' });
-    const cleanItems = (Array.isArray(items) ? items : []).filter(it => it && String(it.itemCode || '').trim());
+    let cleanItems = (Array.isArray(items) ? items : []).filter(it => it && String(it.itemCode || '').trim());
     if (!cleanItems.length) return res.status(400).json({ error: 'Add at least one item' });
+    const isBox = req.body.format === 'PACKING_BOX';
+    if (isBox) {
+      cleanItems = _normBoxItems(cleanItems);
+      const missing = _boxSpecMissing(cleanItems);
+      if (missing) return res.status(400).json({ error: missing });
+    }
     // The template has a fixed number of item rows and anything past the last
     // one used to be dropped without a word — the user was told the PR had
     // been created while lines were missing from the PDF and from the log's own
@@ -10121,6 +10254,14 @@ app.post('/api/pr-creation', requireAuth, sheetSerialised('pr', async (req, res)
     const tab = cfg.tabName;
     const sourceSheetId = sheetIdByTitle[tab];
     if (sourceSheetId === undefined) return res.status(500).json({ error: `Template tab "${tab}" not found in the PR sheet` });
+
+    // Manual box spec: see BOX_SPEC_LAYOUT (before the block grows).
+    let boxSpecs = null;
+    if (isBox) {
+      const manual = cleanItems.some(it => it.manual);
+      await _setBoxSpecHeaders(sheets, PR_CREATION_SHEET_ID, tab, BOX_SPEC_LAYOUT.pr, manual);
+      if (manual) boxSpecs = await _boxSpecsFor(cleanItems);
+    }
 
     // The item block grows to fit (see _withItemRows): cells below it are
     // addressed through `at`, and the export window takes the extra rows.
@@ -10156,6 +10297,7 @@ app.post('/api/pr-creation', requireAuth, sheetSerialised('pr', async (req, res)
       if (row > lastItemRow) return; // cannot happen: the block was grown to fit
       Object.entries(cfg.items.fields).forEach(([field, col]) => put(`${col}${row}`, it[field]));
     });
+    if (boxSpecs) _boxSpecPuts(put, BOX_SPEC_LAYOUT.pr, boxSpecs, cfg.items.firstRow);
 
     if (data.length) {
       await sheets.spreadsheets.values.batchUpdate({
