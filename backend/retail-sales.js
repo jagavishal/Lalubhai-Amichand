@@ -278,6 +278,7 @@ function mountRetailSales(app, ctx) {
       branches: list, admin: req.rs.admin, opening,
       lastDay: Object.fromEntries(last.map((r) => [r.branch, dOut(r.last)])),
       sheets: { tally: TALLY_SHEET, daily: DAILY_SHEET },
+      tally: await tallyMeta(),
     };
   }));
 
@@ -333,6 +334,7 @@ function mountRetailSales(app, ctx) {
       cash_open: cur ? cur.cash_open : (prev ? prev.cash_close : (opening ? num(opening.cash) : 0)),
       credit_open: cur ? cur.credit_open : (prev ? prev.credit_close : (opening ? num(opening.credit) : 0)),
       before_opening: !!(opening && day <= opening.date),
+      tally_from: await tallyFrom(branch),
       logged_cash_expense: logged,
       parties: (await q('SELECT party, COUNT(*) AS n FROM retail_credit WHERE branch = $1 AND party <> \'\' GROUP BY party ORDER BY n DESC LIMIT 200', [branch])).map((r) => r.party),
     };
@@ -345,6 +347,7 @@ function mountRetailSales(app, ctx) {
     if (!ISO_RE.test(day)) bad('Choose the date');
     const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     if (day > istToday) bad('That date is in the future');
+    await refuseIfTally(branch, day);
     const f = {};
     for (const k of FIELDS) {
       const v = b[k];
@@ -379,6 +382,7 @@ function mountRetailSales(app, ctx) {
     const branch = await branchIn(req.query.branch);
     const day = String(req.query.date || '');
     if (!ISO_RE.test(day)) bad('Choose the date');
+    await refuseIfTally(branch, day);
     await q('DELETE FROM retail_credit WHERE branch = $1 AND day = $2', [branch, day]);
     await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, day]);
     return { ok: true };
@@ -491,10 +495,287 @@ function mountRetailSales(app, ctx) {
     if (!(amount > 0)) bad('Write the amount received');
     const opening = (await readOpening())[branch];
     if (opening && day <= opening.date) bad(`That date is inside the opening balance (${opening.date}) — pick a later date`);
+    await refuseIfTally(branch, day);
     const note = String(b.note || '').trim().slice(0, 240);
     await q('INSERT INTO retail_credit (branch, day, party, sale, received, note, source) VALUES ($1,$2,$3,0,$4,$5,\'erp\')',
       [branch, day, party, amount, note ? `Settled: ${note}` : 'Settled']);
     return { ok: true };
+  }));
+
+  /* ── From Tally (Dec 2026: "iska pura data Tally se aayega") ─────────
+     Per branch, Settings names the Tally company, the date Tally takes over
+     from, and which ledgers are cash / card / UPI / bank. From that date
+     on the branch's days come only from Tally: the entry form is read-only
+     and every sync rewrites the days it covers (a day with no vouchers is
+     cleared). Days before it — the Google Sheet import — stay as they are.
+
+     Two ways in, same result:
+     - push: tools/tally-sync/tally-sync.ps1 on the Tally computer asks
+       GET /api/retail-sales/tally/agent for the XML requests, posts them
+       to Tally on localhost:9000 and sends the replies to /tally/push
+       (header x-sync-key). Download it ready-filled from Settings.
+     - pull: when Tally's port is reachable from here, Settings → "Tally
+       address" (http://host:9000) and the ERP asks Tally itself every
+       15 minutes.
+
+     app_config: retail_tally_config { url, days, branches: { name: {
+     company, from, cash, card, upi, bank, voucherTypes, cardDirect,
+     upiDirect } } }, retail_tally_sync_key, retail_tally_masters (ledger
+     names seen, for Settings), retail_tally_last (last sync result). */
+  const tally = require('./tally.js');
+  const T_CFG = 'retail_tally_config', T_KEY = 'retail_tally_sync_key', T_MASTERS = 'retail_tally_masters', T_LAST = 'retail_tally_last';
+  async function readJson(key, def) {
+    try {
+      const rows = await q(`SELECT "value" FROM app_config WHERE "key" = $1`, [key]);
+      if (rows.length && rows[0].value) return JSON.parse(rows[0].value);
+    } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    return def;
+  }
+  async function writeJson(key, v) {
+    const json = typeof v === 'string' ? v : JSON.stringify(v);
+    await q(`INSERT INTO app_config ("key","value") VALUES ($1,$2) ON CONFLICT ("key") DO UPDATE SET "value"=$3`, [key, json, json]);
+  }
+  const tallyCfg = async () => { const c = await readJson(T_CFG, {}); return { url: '', days: 3, branches: {}, ...(c && typeof c === 'object' ? c : {}) }; };
+  const istToday = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+  // The branches Tally feeds: a company and a start date.
+  const tallyOn = (cfg) => Object.entries(cfg.branches || {}).filter(([, b]) => b && b.company && ISO_RE.test(b.from || ''));
+  // From which day a branch's figures belong to Tally (or null).
+  async function tallyFrom(branch) {
+    const b = (await tallyCfg()).branches?.[branch];
+    return b && b.company && ISO_RE.test(b.from || '') ? b.from : null;
+  }
+  // For every user of the page: which branches Tally feeds, and the last sync.
+  async function tallyMeta() {
+    const cfg = await tallyCfg();
+    const last = await readJson(T_LAST, {});
+    return {
+      from: Object.fromEntries(tallyOn(cfg).map(([b, x]) => [b, x.from])),
+      at: Object.fromEntries(Object.entries(last.branches || {}).map(([b, x]) => [b, x.at])),
+      error: last.error ? { at: last.errorAt, message: last.error } : null,
+      pull: !!cfg.url,
+    };
+  }
+  async function refuseIfTally(branch, day) {
+    const from = await tallyFrom(branch);
+    if (from && day >= from) bad(`${branch}'s figures from ${from} come from Tally — change them in Tally, they arrive here at the next sync`);
+  }
+  async function syncKey() {
+    if (process.env.RETAIL_TALLY_SYNC_KEY) return String(process.env.RETAIL_TALLY_SYNC_KEY);
+    return String((await readJson(T_KEY, '')) || '');
+  }
+  async function keyOk(req) {
+    const want = await syncKey();
+    const got = String(req.headers['x-sync-key'] || '');
+    if (want.length < 16 || !got) return false;
+    const a = Buffer.from(want), b = Buffer.from(got);
+    return a.length === b.length && require('crypto').timingSafeEqual(a, b);
+  }
+
+  // Date windows of at most 7 days (keeps each reply well under the 10 MB body cap).
+  function windows(from, to) {
+    const out = [];
+    for (let s = from; s <= to; s = addDays(s, 7)) { const e = addDays(s, 6); out.push([s, e < to ? e : to]); }
+    return out;
+  }
+  function syncRange(cfg, days) {
+    const to = istToday();
+    const n = Math.min(Math.max(Number(days) || Number(cfg.days) || 3, 1), 400);
+    return [addDays(to, -(n - 1)), to];
+  }
+  // The jobs for the agent / pull: per company and window, the XML to send.
+  function jobs(cfg, days) {
+    const [from, to] = syncRange(cfg, days);
+    const companies = new Map();
+    for (const [, b] of tallyOn(cfg)) {
+      const start = from < b.from ? b.from : from;
+      if (start > to) continue;
+      const k = b.company.trim().toLowerCase();
+      if (!companies.has(k) || companies.get(k).from > start) companies.set(k, { company: b.company.trim(), from: start });
+    }
+    const out = [];
+    for (const c of companies.values()) for (const [s, e] of windows(c.from, to)) out.push({ company: c.company, from: s, to: e, requests: tally.requests(c.company, s, e) });
+    return out;
+  }
+
+  // Tally's replies for one company and window → the branches' days.
+  async function ingest(p, via) {
+    const company = String(p.company || '').trim();
+    const from = String(p.from || ''), to = String(p.to || '');
+    if (!company || !ISO_RE.test(from) || !ISO_RE.test(to) || from > to) bad('company, from and to are needed');
+    const r = p.replies || {};
+    const masters = tally.parseMasters({ groups: r.groups, ledgers: r.ledgers, vtypes: r.vtypes });
+    const vouchers = tally.parseVouchers(r.vouchers);
+    // Keep the ledger names seen, for the Settings lists.
+    const seen = await readJson(T_MASTERS, {});
+    seen[company.toLowerCase()] = {
+      company, at: new Date().toISOString(),
+      ledgers: masters.ledgers.filter((l) => l.kind !== 'debtor').slice(0, 3000).map((l) => ({ name: l.name, kind: l.kind, parent: l.parent })),
+      debtors: masters.ledgers.filter((l) => l.kind === 'debtor').length,
+      vtypes: Object.keys(masters.vtypeBase),
+    };
+    await writeJson(T_MASTERS, seen);
+
+    const cfg = await tallyCfg();
+    const on = tallyOn(cfg);
+    const result = {};
+    for (const [branch, b] of on) {
+      if (b.company.trim().toLowerCase() !== company.toLowerCase()) continue;
+      const shared = on.some(([o, x]) => o !== branch && x.company.trim().toLowerCase() === company.toLowerCase());
+      const { days, skipped } = tally.buildDays(vouchers, { cfg: b, ledgers: masters.ledgers, vtypeBase: masters.vtypeBase, filterOwn: shared });
+      const start = from < b.from ? b.from : from;
+      if (start > to) continue;
+      result[branch] = { from: start, to, vouchers: 0, days: 0, skipped };
+      for (let d = start; d <= to; d = addDays(d, 1)) {
+        await q('DELETE FROM retail_credit WHERE branch = $1 AND day = $2', [branch, d]);
+        const x = days.get(d);
+        if (!x) { await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, d]); continue; }
+        const keys = Object.keys(x.fields);
+        const vals = keys.map((k) => x.fields[k]);
+        const note = `Tally: ${x.vouchers} voucher${x.vouchers === 1 ? '' : 's'}`;
+        const ph = keys.map((_, i) => `$${i + 3}`).join(',');
+        const set = keys.map((k, i) => `${k}=$${keys.length + 4 + i}`).join(', ');
+        await q(`INSERT INTO retail_daily (branch, day, ${keys.join(', ')}, note, source, updated_by, updated_at) VALUES ($1,$2,${ph},$${keys.length + 3},'tally','Tally',NOW())
+                 ON CONFLICT (branch, day) DO UPDATE SET ${set}, note=$${keys.length * 2 + 4}, source='tally', updated_by='Tally', updated_at=NOW()`,
+          [branch, d, ...vals, note, ...vals, note]);
+        for (const c of x.credit) {
+          await q(`INSERT INTO retail_credit (branch, day, party, sale, received, note, source) VALUES ($1,$2,$3,$4,$5,$6,'tally')`,
+            [branch, d, c.party.slice(0, 255), c.sale, c.received, (c.note || '').slice(0, 255)]);
+        }
+        result[branch].days++; result[branch].vouchers += x.vouchers;
+      }
+    }
+    const last = await readJson(T_LAST, {});
+    last.at = new Date().toISOString(); last.via = via; last.error = '';
+    last.branches = { ...(last.branches || {}), ...Object.fromEntries(Object.entries(result).map(([b, x]) => [b, { ...x, at: last.at }])) };
+    if (Array.isArray(p.companies)) last.companies = p.companies.slice(0, 50).map(String);
+    await writeJson(T_LAST, last);
+    return { company, from, to, vouchers: vouchers.length, branches: result };
+  }
+  async function noteError(message, via) {
+    const last = await readJson(T_LAST, {}).catch(() => ({}));
+    await writeJson(T_LAST, { ...last, errorAt: new Date().toISOString(), error: String(message).slice(0, 500), via }).catch(() => {});
+  }
+
+  // Pull mode: the ERP asks Tally itself.
+  let _pulling = null;
+  async function pull(days) {
+    if (_pulling) return _pulling;
+    _pulling = (async () => {
+      const cfg = await tallyCfg();
+      if (!cfg.url) bad('No Tally address is set');
+      try {
+        const out = [];
+        let companies = null;
+        try { companies = tally.parseCompanies(await tally.tallyPost(cfg.url, tally.companiesRequest())); } catch { /* optional */ }
+        for (const j of jobs(cfg, days)) {
+          const replies = {};
+          for (const [k, xml] of Object.entries(j.requests)) replies[k] = await tally.tallyPost(cfg.url, xml);
+          out.push(await ingest({ company: j.company, from: j.from, to: j.to, replies, companies }, 'pull ' + cfg.url));
+        }
+        if (companies && !out.length) { const last = await readJson(T_LAST, {}); await writeJson(T_LAST, { ...last, companies }); }
+        return out;
+      } catch (e) { await noteError(e.message, 'pull'); throw e; }
+      finally { _pulling = null; }
+    })();
+    return _pulling;
+  }
+  if (useDb) {
+    let lastPull = 0;
+    setInterval(async () => {
+      try {
+        const cfg = await tallyCfg();
+        if (!cfg.url || !tallyOn(cfg).length) return;
+        if (Date.now() - lastPull < Math.max(5, Number(cfg.every) || 15) * 60000) return;
+        lastPull = Date.now();
+        await ensureSchema();
+        await pull();
+      } catch (e) { console.error('[retail-tally] pull:', e.message); }
+    }, 60 * 1000).unref?.();
+  }
+
+  // Settings: everything about the Tally link.
+  app.get('/api/retail-sales/tally', requireAuth, route('admin', async () => {
+    const [cfg, masters, last, key] = await Promise.all([tallyCfg(), readJson(T_MASTERS, {}), readJson(T_LAST, {}), syncKey()]);
+    return { cfg, masters, last, key, keyFromEnv: !!process.env.RETAIL_TALLY_SYNC_KEY };
+  }));
+
+  app.post('/api/retail-sales/tally/config', requireAuth, route('admin', async (req) => {
+    const b = req.body || {};
+    const list = await branches();
+    const url = String(b.url || '').trim();
+    if (url && !/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(url)) bad('Tally address looks like http://1.2.3.4:9000');
+    const out = { url, days: Math.min(Math.max(Number(b.days) || 3, 1), 31), every: Math.min(Math.max(Number(b.every) || 15, 5), 720), branches: {} };
+    for (const [name, x] of Object.entries(b.branches || {})) {
+      const branch = list.find((l) => l.toLowerCase() === name.toLowerCase());
+      if (!branch || !x) continue;
+      const company = String(x.company || '').trim().slice(0, 200);
+      const from = String(x.from || '');
+      if (company && !ISO_RE.test(from)) bad(`${branch}: choose the date Tally takes over from`);
+      const opening = (await readOpening())[branch];
+      if (company && opening && from <= opening.date) bad(`${branch}: the Tally start date must be after the opening balance date (${opening.date})`);
+      out.branches[branch] = {
+        company, from: company ? from : '',
+        cash: tally.listOf(x.cash), card: tally.listOf(x.card), upi: tally.listOf(x.upi), bank: tally.listOf(x.bank), voucherTypes: tally.listOf(x.voucherTypes),
+        cardDirect: !!x.cardDirect, upiDirect: !!x.upiDirect,
+      };
+    }
+    await writeJson(T_CFG, out);
+    return { ok: true };
+  }));
+
+  app.post('/api/retail-sales/tally/key', requireAuth, route('admin', async () => {
+    if (process.env.RETAIL_TALLY_SYNC_KEY) bad('The key is fixed in the server settings (RETAIL_TALLY_SYNC_KEY)');
+    const key = require('crypto').randomBytes(24).toString('hex');
+    await writeJson(T_KEY, JSON.stringify(key));
+    return { key };
+  }));
+
+  // The agent, ready-filled with this server's address and the key.
+  app.get('/api/retail-sales/tally/agent.ps1', requireAuth, route('admin', async (req, res) => {
+    const key = await syncKey();
+    if (!key) bad('Make a sync key first');
+    const fs = require('fs'), path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'tally-sync', 'tally-sync.ps1'), 'utf8');
+    const origin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
+    const body = src.replace('__ERP_URL__', origin.replace(/'/g, '')).replace('__SYNC_KEY__', key);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="tally-sync.ps1"');
+    // Windows PowerShell 5 reads a BOM-less script as ANSI; the BOM keeps ₹ etc. intact.
+    res.send(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(body.replace(/\r?\n/g, '\r\n'), 'utf8')]));
+  }));
+
+  app.post('/api/retail-sales/tally/sync', requireAuth, route('admin', async (req) => {
+    try { return { ok: true, results: await pull(req.body?.days) }; }
+    catch (e) { if (e instanceof UserError) throw e; bad('Could not reach Tally: ' + e.message); }
+  }));
+
+  // ── The agent's two calls (no login: the x-sync-key header) ─────────
+  async function agentRoute(req, res, fn) {
+    try {
+      if (!useDb) return res.status(503).json({ error: 'No database' });
+      if (!(await syncKey())) return res.status(503).json({ error: 'No sync key is set — Daily Report (As per Tally) → Settings → Tally' });
+      if (!(await keyOk(req))) return res.status(401).json({ error: 'Bad sync key' });
+      await ensureSchema();
+      res.json(await fn());
+    } catch (e) {
+      if (!(e instanceof UserError)) console.error('[retail-tally]', req.originalUrl, e.stack || e.message);
+      await noteError(e.message, 'agent');
+      res.status(e instanceof UserError ? e.status : 500).json({ error: e.message });
+    }
+  }
+  app.get('/api/retail-sales/tally/agent', (req, res) => agentRoute(req, res, async () => {
+    const cfg = await tallyCfg();
+    return { jobs: jobs(cfg, req.query.days), companies: tally.companiesRequest() };
+  }));
+  app.post('/api/retail-sales/tally/push', (req, res) => agentRoute(req, res, async () => {
+    const b = req.body || {};
+    if (b.error) { await noteError(`Agent on ${b.source || 'Tally PC'}: ${b.error}`, 'agent'); return { ok: true }; }
+    if (b.companiesOnly) {
+      const last = await readJson(T_LAST, {});
+      await writeJson(T_LAST, { ...last, companies: (b.companies || []).slice(0, 50).map(String), agentAt: new Date().toISOString(), agent: String(b.source || '') });
+      return { ok: true };
+    }
+    return ingest(b, 'agent ' + String(b.source || ''));
   }));
 
   /* For the CEO Dashboard: this month's and this financial year's sales per

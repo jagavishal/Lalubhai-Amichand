@@ -23,6 +23,7 @@ window.Pages['retail-sales'] = (() => {
   let MONTH = null;        // /month for _branch + _month
   let DAY = null;          // /day for _branch + _date
   let CREDIT = null;       // /credit for _branch
+  let TALLY = null;        // /tally (Settings, Admin)
   let _saved = false;      // show the big "saved" banner once after a save
 
   const istToday = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
@@ -64,6 +65,19 @@ window.Pages['retail-sales'] = (() => {
     return new Date(iso + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'long', timeZone: 'UTC' });
   };
 
+  // Tally feeds this branch (from that date on).
+  const tallyFrom = (b = _branch) => (M && M.tally && M.tally.from[b]) || null;
+  const fromTally = (day) => { const f = tallyFrom(); return !!(f && day >= f); };
+  const when = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'not yet');
+  function tallyStrip() {
+    const t = M.tally || {};
+    const f = tallyFrom();
+    if (!f) return '';
+    const err = t.error && (!t.at[_branch] || t.error.at > t.at[_branch]);
+    return `<div class="se-note" style="background:${err ? '#fef2f2' : '#f0f9ff'};border:1px solid ${err ? '#fecaca' : '#bae6fd'};color:${err ? '#991b1b' : '#075985'};font-size:13px;">
+      <b>From Tally</b> since ${H.fmtDate(f)} · last sync ${esc(when(t.at[_branch]))}${err ? `<br>Last sync failed (${esc(when(t.error.at))}): ${esc(t.error.message)}` : ''}</div>`;
+  }
+
   /* ── Load ─────────────────────────────────────────────────────────── */
 
   async function loadMeta() {
@@ -78,6 +92,7 @@ window.Pages['retail-sales'] = (() => {
     if (_tab === 'entry') DAY = await H.api(`/api/retail-sales/day?branch=${encodeURIComponent(_branch)}&date=${_date}`);
     if (_tab === 'register') MONTH = await H.api(`/api/retail-sales/month?branch=${encodeURIComponent(_branch)}&month=${_month}`);
     if (_tab === 'credit') CREDIT = await H.api(`/api/retail-sales/credit?branch=${encodeURIComponent(_branch)}`);
+    if (_tab === 'settings') TALLY = await H.api('/api/retail-sales/tally');
   }
   async function show() {
     const el = document.getElementById('main-content');
@@ -163,7 +178,7 @@ window.Pages['retail-sales'] = (() => {
           .se-save { position:sticky; bottom:76px; box-shadow:0 6px 20px rgba(0,0,0,.18); }
         }
       </style>
-      ${H.header('Daily Report (As per Tally)', 'Each branch\'s day as per Tally: card, UPI, cash and credit sales, bank receipts and physical cash')}
+      ${H.header('Daily Report (As per Tally)', 'Each branch\'s day from Tally: card, UPI, cash and credit sales, bank receipts and physical cash')}
       ${H.tabs('rs', tabs, _tab)}
       ${_branch && (_tab === 'register' || _tab === 'credit') ? `<div class="rs-bar">
         <select id="rs-branch" style="${H.CONTROL}max-width:200px;">${M.branches.map((b) => `<option${b === _branch ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
@@ -171,6 +186,7 @@ window.Pages['retail-sales'] = (() => {
           <button class="btn-secondary btn-sm" id="rs-xlsx" style="margin-left:auto;">Download Excel</button>` : ''}
         ${M.lastDay[_branch] ? `<span style="font-size:11.5px;color:#94a3b8;">Last entry: ${H.fmtDate(M.lastDay[_branch])}</span>` : ''}
       </div>` : ''}
+      ${_branch && _tab !== 'settings' && _tab !== 'entry' ? tallyStrip() : ''}
       ${body}
     </div>`;
     bind();
@@ -185,14 +201,17 @@ window.Pages['retail-sales'] = (() => {
     const val = (k) => (filled ? (k === 'tally_sales' ? (e[k] ?? '') : (e[k] || '')) : (k === 'cash_expense' && d.logged_cash_expense ? d.logged_cash_expense : ''));
     const lines = e.credit && e.credit.length ? e.credit : [];
     const today = istToday();
+    const ro = fromTally(_date);
+    if (ro) return `<div class="se">
+      ${M.branches.length > 1 ? `<div class="se-branches">${M.branches.map((b) => `<button type="button" data-branch="${esc(b)}" class="${b === _branch ? 'on' : ''}">${esc(b)}</button>`).join('')}</div>` : ''}
+      ${dateBar(today)}
+      ${tallyStrip()}
+      ${filled ? tallyDay(d, e) : `<div class="se-note" style="background:#f8fafc;border:1px solid #e2e8f0;color:#475569;">No vouchers in Tally for this day (yet). Cash in drawer: <b>${money(d.cash_open)}</b> · Credit pending: <b>${money(d.credit_open)}</b></div>`}
+      ${M.admin ? `<div style="font-size:12px;color:#94a3b8;margin-top:10px;">Figures come from Tally — correct them in Tally; the next sync brings the change. Settings → Tally to change the link.</div>` : ''}
+    </div>`;
     return `<div class="se">
       ${M.branches.length > 1 ? `<div class="se-branches">${M.branches.map((b) => `<button type="button" data-branch="${esc(b)}" class="${b === _branch ? 'on' : ''}">${esc(b)}</button>`).join('')}</div>` : ''}
-      <div class="se-date">
-        <button type="button" id="rs-prev" title="Previous day">◀</button>
-        <div class="mid"><div class="big">${esc(dayLabel(_date))}</div>
-          <input id="rs-date" type="date" value="${esc(_date)}" max="${today}" /></div>
-        <button type="button" id="rs-next" title="Next day" ${_date >= today ? 'disabled' : ''}>▶</button>
-      </div>
+      ${dateBar(today)}
       ${_saved ? `<div class="se-note" style="background:#dcfce7;border:2px solid #16a34a;color:#14532d;font-weight:800;font-size:17px;text-align:center;">✓ Saved</div>` : ''}
       ${!_saved && filled ? `<div class="se-note" style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;">This day is already filled. Change a number and press Save again.</div>` : ''}
       ${d.before_opening ? `<div class="se-note" style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;">Before the opening balance date — this day does not change the cash.</div>` : ''}
@@ -219,6 +238,32 @@ window.Pages['retail-sales'] = (() => {
       </div>
     </div>`;
   }
+  const dateBar = (today) => `<div class="se-date">
+        <button type="button" id="rs-prev" title="Previous day">◀</button>
+        <div class="mid"><div class="big">${esc(dayLabel(_date))}</div>
+          <input id="rs-date" type="date" value="${esc(_date)}" max="${today}" /></div>
+        <button type="button" id="rs-next" title="Next day" ${_date >= today ? 'disabled' : ''}>▶</button>
+      </div>`;
+
+  // A Tally day, read-only: the same groups as the form, then the credit lines.
+  function tallyDay(d, e) {
+    const row = (l, v, strong) => `<div class="rs-calc" style="font-size:14px;"><span>${esc(l)}</span><b style="${strong ? 'font-size:16px;' : ''}">${money(v || 0)}</b></div>`;
+    return `${FIELDS.map((g) => `<div class="se-group" style="border-left-color:${g.colour};">
+        <h3 style="color:${g.colour};">${esc(g.group[0])}</h3>
+        ${g.items.map(([k, en]) => row(k === 'tally_sales' ? 'Total sale in Tally' : en, e[k])).join('')}
+        ${g.group[0] === 'Card' ? row('Bank charge / pending', e.card_charge) : g.group[0] === 'Paytm / UPI' ? row('Bank charge / pending', e.upi_charge) : ''}
+      </div>`).join('')}
+      <div class="se-group" style="border-left-color:#7c3aed;">
+        <h3 style="color:#7c3aed;">Credit Sale</h3>
+        ${(e.credit || []).length ? e.credit.map((c) => `<div class="rs-calc" style="font-size:14px;"><span>${esc(c.party)}${c.note ? ` <small style="color:#94a3b8;">${esc(c.note)}</small>` : ''}</span>
+          <span>${c.sale ? `sale <b>${money(c.sale)}</b>` : ''}${c.sale && c.received ? ' · ' : ''}${c.received ? `came back <b>${money(c.received)}</b>` : ''}</span></div>`).join('') : '<div style="color:#94a3b8;font-size:13px;">None</div>'}
+      </div>
+      <div class="se-sum"><div><small>Total sale</small><b>${money(e.total_sales)}</b></div>
+        <div class="cash"><small>Cash in drawer</small><b>${money(e.cash_close)}</b></div>
+        <div class="cred"><small>Credit sale pending</small><b>${money(e.credit_close)}</b></div></div>
+      ${e.note ? `<div style="font-size:12px;color:#94a3b8;">${esc(e.note)}</div>` : ''}`;
+  }
+
   const creditRow = (c = {}) => `<div class="se-cr rs-cr">
       <div style="display:flex;gap:8px;align-items:end;">
         <div style="flex:1;"><small>Party name</small>
@@ -316,11 +361,11 @@ window.Pages['retail-sales'] = (() => {
       { label: 'Parties with balance', value: c.parties.filter((p) => Math.abs(p.balance) > 0.5).length },
       ...(c.openingCredit ? [{ label: 'Opening credit balance', value: money(c.openingCredit) }] : []),
     ])}
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;"><button class="btn-primary btn-sm" id="rs-settle-any">+ Record money received</button></div>
+    ${tallyFrom() ? '' : '<div style="display:flex;justify-content:flex-end;margin-bottom:10px;"><button class="btn-primary btn-sm" id="rs-settle-any">+ Record money received</button></div>'}
     ${H.table(['Party', { label: 'Credit Sales', align: 'right' }, { label: 'Received', align: 'right' }, { label: 'Balance', align: 'right' }, 'First', 'Last', { label: '', m: 'actions' }],
       c.parties.map((p, i) => [`<b>${esc(p.party)}</b><div style="font-size:11px;color:#94a3b8;">${p.lines.length} entr${p.lines.length === 1 ? 'y' : 'ies'}</div>`,
         n0(p.sale), n0(p.received), `<b style="color:${p.balance > 0.5 ? '#d97706' : '#16a34a'};">${n0(p.balance)}</b>`, H.fmtDate(p.first), H.fmtDate(p.last),
-        p.balance > 0.5 ? `<button class="btn-secondary btn-sm" data-settle="${i}">Settle</button>` : '<span style="font-size:11.5px;color:#16a34a;">Settled</span>']),
+        p.balance > 0.5 ? (tallyFrom() ? '<span style="font-size:11.5px;color:#94a3b8;">Receipt in Tally</span>' : `<button class="btn-secondary btn-sm" data-settle="${i}">Settle</button>`) : '<span style="font-size:11.5px;color:#16a34a;">Settled</span>']),
       { empty: 'No credit sales yet', cards: true, page: { key: 'rs-credit', sig: [_branch], onPage: render } })}
     <div style="font-size:11.5px;color:#94a3b8;margin-top:6px;">Parties are grouped by the name exactly as typed — type the same name each time so a party's sales and payments meet. <b>Settle</b> records the money that came back on the day it came; the register shows it on that day.</div>`;
   }
@@ -350,8 +395,83 @@ window.Pages['retail-sales'] = (() => {
 
   /* ── Settings ─────────────────────────────────────────────────────── */
 
+  /* Tally link (Dec 2026): which company feeds each branch, from when, and
+     which ledgers are cash / card / UPI / bank. */
+  const CARD_RE = /\b(card|swipe|edc|pos machine|pine ?labs|mswipe)\b/i;
+  const UPI_RE = /\b(upi|paytm|gpay|google pay|phone ?pe|bhim|qr|razorpay)\b/i;
+  function tallyCard() {
+    const T = TALLY;
+    if (!T) return '';
+    const last = T.last || {};
+    const companies = [...new Set([...(last.companies || []), ...Object.values(T.masters || {}).map((m) => m.company)])];
+    const ledgersOf = (company) => ((T.masters || {})[String(company || '').trim().toLowerCase()] || null);
+    const ta = (b, k, v, ph) => `<div><label style="${H.LABEL}">${esc(k === 'voucherTypes' ? 'Also this branch\'s voucher types' : k[0].toUpperCase() + k.slice(1) + ' ledgers')}</label>
+      <textarea data-tb="${esc(b)}" data-k="${k}" rows="2" placeholder="${esc(ph)}" style="${H.CONTROL}min-height:44px;">${esc((v || []).join(', '))}</textarea></div>`;
+    const branchRow = (b) => {
+      const x = (T.cfg.branches || {})[b] || {};
+      const m = ledgersOf(x.company);
+      const st = (last.branches || {})[b];
+      return `<div style="border-top:1px solid #f1f5f9;padding:12px 0;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;"><b style="font-size:13.5px;">${esc(b)}</b>
+          <span style="font-size:11.5px;color:#64748b;">${st ? `Last sync ${esc(when(st.at))}: ${st.days} day(s), ${st.vouchers} vouchers${st.skipped ? `, ${st.skipped} other-branch vouchers left out` : ''}` : (x.company ? 'Not synced yet' : 'Not linked — entered by hand')}</span></div>
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-top:6px;">
+          <div><label style="${H.LABEL}">Tally company (blank = entered by hand)</label><input data-tb="${esc(b)}" data-k="company" list="rs-t-companies" value="${esc(x.company || '')}" style="${H.CONTROL}" /></div>
+          <div><label style="${H.LABEL}">Tally takes over from</label><input type="date" data-tb="${esc(b)}" data-k="from" value="${esc(x.from || '')}" style="${H.CONTROL}" /></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+          ${ta(b, 'cash', x.cash, 'blank = every Cash-in-Hand ledger')}
+          ${ta(b, 'bank', x.bank, 'blank = every Bank Accounts ledger')}
+          ${ta(b, 'card', x.card, 'e.g. HDFC Card Swipe')}
+          ${ta(b, 'upi', x.upi, 'e.g. Paytm, PhonePe QR')}
+          ${ta(b, 'voucherTypes', x.voucherTypes, 'only if two branches share a company')}
+          <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;justify-content:center;">
+            <label><input type="checkbox" data-tb="${esc(b)}" data-k="cardDirect"${x.cardDirect ? ' checked' : ''} /> Card ledger is the bank itself (received = sale)</label>
+            <label><input type="checkbox" data-tb="${esc(b)}" data-k="upiDirect"${x.upiDirect ? ' checked' : ''} /> UPI ledger is the bank itself</label>
+          </div>
+        </div>
+        ${m ? `<div style="margin-top:6px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button class="btn-secondary btn-sm" data-t-guess="${esc(b)}">Fill from Tally ledgers</button>
+          <details style="font-size:12px;color:#475569;"><summary style="cursor:pointer;">Ledgers seen in ${esc(m.company)} (${m.ledgers.length} + ${m.debtors} debtors)</summary>
+            <div style="max-height:180px;overflow:auto;margin-top:4px;">${m.ledgers.filter((l) => l.kind !== 'other' || CARD_RE.test(l.name) || UPI_RE.test(l.name)).map((l) => `<div>${esc(l.name)} <span style="color:#94a3b8;">· ${esc(l.kind === 'other' ? l.parent : l.kind)}</span></div>`).join('') || 'No cash / bank ledgers'}</div></details>
+        </div>` : ''}
+      </div>`;
+    };
+    return `<div class="rs-card" style="grid-column:1 / -1;"><h3>Tally — where the figures come from</h3>
+      <div style="font-size:12.5px;color:#475569;line-height:1.6;">
+        From the start date on, a linked branch's days come <b>only from Tally</b> (the Daily Entry form turns read-only); days before it stay as imported / typed.
+        Sales vouchers split into cash / card / UPI / credit by the ledger the bill is paid to; receipts, payments and contras give cash received, expense,
+        deposits and card / UPI money reaching the bank; Sundry Debtors are the credit parties.</div>
+      ${last.error ? `<div class="se-note" style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12.5px;margin:10px 0 0;">Last error (${esc(when(last.errorAt))}): ${esc(last.error)}</div>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-top:12px;">
+        <div style="background:#f8fafc;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.6;">
+          <b>A. Agent on the Tally computer</b> (works with Tally on Cloud too)<br>
+          1. In TallyPrime: F1 Help → Settings → Connectivity → <i>TallyPrime acts as</i> = Both, Port 9000.<br>
+          2. ${T.key ? `<a href="/api/retail-sales/tally/agent.ps1" download>Download the agent</a> (address + key filled in)` : 'Make a sync key, then download the agent'} and save it in a folder there.<br>
+          3. PowerShell in that folder: <code>powershell -ex bypass -f .\tally-sync.ps1 -Test</code>, then <code>… -Install</code> (every 15 min). Backfill: <code>… -Days 40</code>.<br>
+          <div style="margin-top:6px;">Sync key: ${T.key ? `<code style="font-size:11px;">${esc(T.key.slice(0, 6))}…${esc(T.key.slice(-4))}</code>` : '<i>none</i>'}
+            ${T.keyFromEnv ? '(fixed on the server)' : `<button class="btn-secondary btn-sm" id="rs-t-key" style="margin-left:6px;">${T.key ? 'New key' : 'Make key'}</button>`}</div>
+          ${last.agentAt ? `<div style="color:#64748b;">Agent last seen ${esc(when(last.agentAt))}${last.agent ? ` on ${esc(last.agent)}` : ''}</div>` : ''}
+        </div>
+        <div style="background:#f8fafc;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.6;">
+          <b>B. Or the ERP asks Tally directly</b> — only if Tally's port is open to the internet (fixed IP, port forwarded, firewall to this server only).
+          <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;margin-top:6px;">
+            <div><label style="${H.LABEL}">Tally address</label><input id="rs-t-url" value="${esc(T.cfg.url || '')}" placeholder="http://1.2.3.4:9000" style="${H.CONTROL}" /></div>
+            <div><label style="${H.LABEL}">Every (min)</label><input id="rs-t-every" type="number" min="5" value="${esc(T.cfg.every || 15)}" style="${H.CONTROL}" /></div>
+            <div><label style="${H.LABEL}">Days back</label><input id="rs-t-days" type="number" min="1" max="31" value="${esc(T.cfg.days || 3)}" style="${H.CONTROL}" /></div>
+          </div>
+          ${T.cfg.url ? '<button class="btn-secondary btn-sm" id="rs-t-sync" style="margin-top:6px;">Sync now</button>' : ''}
+          <div id="rs-t-out" style="margin-top:6px;"></div>
+        </div>
+      </div>
+      <datalist id="rs-t-companies">${companies.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+      ${companies.length ? '' : '<div style="font-size:12px;color:#b45309;margin-top:10px;">Tally has not been reached yet — run the agent with -Test once and the open companies show up here to pick.</div>'}
+      <div style="margin-top:10px;">${M.branches.map(branchRow).join('')}</div>
+      <button class="btn-primary btn-sm" id="rs-t-save">Save Tally settings</button>
+    </div>`;
+  }
+
   function settingsTab() {
-    return `<div class="rs-grid">
+    return `<div class="rs-grid">${tallyCard()}
       <div class="rs-card"><h3>Opening balances</h3>
         <div style="font-size:12px;color:#64748b;margin-bottom:10px;">The physical cash (and credit outstanding) at the END of the date — running balances start the next day.</div>
         ${M.branches.map((b) => { const o = M.opening[b] || {}; return `<div style="border-top:1px solid #f1f5f9;padding:10px 0;">
@@ -428,6 +548,59 @@ window.Pages['retail-sales'] = (() => {
         M = await H.api('/api/retail-sales/meta'); render();
       } catch (err) { b.disabled = false; H.fail(err); }
     }));
+    // Tally settings
+    const tallyBody = () => {
+      const branches = {};
+      document.querySelectorAll('[data-tb]').forEach((i) => {
+        const b = i.getAttribute('data-tb'), k = i.getAttribute('data-k');
+        branches[b] = branches[b] || {};
+        branches[b][k] = i.type === 'checkbox' ? i.checked : i.value;
+      });
+      return { url: $('rs-t-url')?.value.trim() || '', every: $('rs-t-every')?.value, days: $('rs-t-days')?.value, branches };
+    };
+    $('rs-t-save')?.addEventListener('click', async (e) => {
+      const btn = e.target;
+      try {
+        btn.disabled = true;
+        await H.post('/api/retail-sales/tally/config', tallyBody());
+        H.toast('Tally settings saved');
+        M = await H.api('/api/retail-sales/meta');
+        await show();
+      } catch (err) { btn.disabled = false; H.fail(err); }
+    });
+    $('rs-t-key')?.addEventListener('click', async () => {
+      if (TALLY.key && !(await Utils.showConfirm('Make a new sync key? The agent already on the Tally computer stops working until you download it again.', { title: 'New sync key', confirmText: 'Make new key', danger: true }))) return;
+      try { await H.post('/api/retail-sales/tally/key', {}); H.toast('Key made — now download the agent'); await show(); } catch (err) { H.fail(err); }
+    });
+    document.querySelectorAll('[data-t-guess]').forEach((b) => b.addEventListener('click', () => {
+      const br = b.getAttribute('data-t-guess');
+      const company = document.querySelector(`[data-tb="${CSS.escape(br)}"][data-k="company"]`).value.trim().toLowerCase();
+      const m = (TALLY.masters || {})[company];
+      if (!m) return H.fail(new Error('No ledgers seen for that company yet — run the agent once'));
+      const g = { cash: [], card: [], upi: [], bank: [] };
+      for (const l of m.ledgers) {
+        if (CARD_RE.test(l.name)) g.card.push(l.name);
+        else if (UPI_RE.test(l.name)) g.upi.push(l.name);
+        else if (l.kind === 'cash') g.cash.push(l.name);
+        else if (l.kind === 'bank') g.bank.push(l.name);
+      }
+      for (const k of Object.keys(g)) {
+        const el = document.querySelector(`[data-tb="${CSS.escape(br)}"][data-k="${k}"]`);
+        if (el && !el.value.trim()) el.value = g[k].join(', ');
+      }
+      H.toast('Filled the empty lists — check them, then Save');
+    }));
+    $('rs-t-sync')?.addEventListener('click', async (e) => {
+      const btn = e.target, out = $('rs-t-out');
+      btn.disabled = true; out.textContent = 'Asking Tally…';
+      try {
+        const r = await H.post('/api/retail-sales/tally/sync', {});
+        out.innerHTML = (r.results || []).map((x) => `${esc(x.company)} ${H.fmtDate(x.from)} → ${H.fmtDate(x.to)}: ${x.vouchers} vouchers`).join('<br>') || 'Nothing to sync — link a branch below first';
+        M = await H.api('/api/retail-sales/meta');
+        btn.disabled = false;
+      } catch (err) { btn.disabled = false; out.textContent = ''; H.fail(err); }
+    });
+
     $('rs-import')?.addEventListener('click', async (e) => {
       const btn = e.target;
       const out = $('rs-import-out');

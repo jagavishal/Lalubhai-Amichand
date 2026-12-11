@@ -1,0 +1,136 @@
+<#
+  Tally -> ERP "Daily Report (As per Tally)" sync.
+
+  Runs on the computer (or Tally-on-Cloud desktop) where TallyPrime is open.
+  Asks the ERP what to fetch, sends those XML requests to Tally on
+  http://localhost:9000 and posts Tally's replies back to the ERP, which
+  works out each branch's day. Running it again is always safe: the days it
+  covers are rewritten from Tally.
+
+  Download it from the ERP (Daily Report (As per Tally) -> Settings -> Tally
+  -> Download agent): the ERP address and sync key are filled in already.
+
+  In TallyPrime: F1 Help -> Settings -> Connectivity -> Client/Server
+  configuration -> "TallyPrime acts as" = Both (or Server), Port = 9000.
+  The company must be open in Tally when this runs.
+
+  Usage (PowerShell, in the folder you saved it to):
+    powershell -ExecutionPolicy Bypass -File .\tally-sync.ps1 -Test      can it see Tally and the ERP? lists the open companies
+    powershell -ExecutionPolicy Bypass -File .\tally-sync.ps1            one sync (last 3 days, or as set on the ERP)
+    powershell -ExecutionPolicy Bypass -File .\tally-sync.ps1 -Days 40   backfill 40 days
+    powershell -ExecutionPolicy Bypass -File .\tally-sync.ps1 -Install   run it every 15 minutes (Task Scheduler, this Windows user)
+    powershell -ExecutionPolicy Bypass -File .\tally-sync.ps1 -Uninstall remove that task
+#>
+param(
+  [switch]$Test,
+  [switch]$Install,
+  [switch]$Uninstall,
+  [int]$Days = 0,
+  [string]$Tally = 'http://localhost:9000'
+)
+
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$ErpUrl  = '__ERP_URL__'
+$SyncKey = '__SYNC_KEY__'
+$TaskName = 'ERP Tally Daily Report Sync'
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$logPath = Join-Path $here 'tally-sync.log'
+
+function Log([string]$msg) {
+  $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $msg
+  try {
+    if ((Test-Path $logPath) -and (Get-Item $logPath).Length -gt 1MB) { Move-Item $logPath "$logPath.old" -Force }
+    Add-Content -Path $logPath -Value $line
+  } catch { }
+  Write-Host $line
+}
+
+if ($Uninstall) {
+  Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+  Write-Host "Removed the '$TaskName' task."
+  exit 0
+}
+
+if ($Install) {
+  $script = $MyInvocation.MyCommand.Path
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`"" -WorkingDirectory $here
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 14)
+  # This Windows user, only while logged on — Tally runs in that session.
+  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+  Write-Host "Scheduled '$TaskName' every 15 minutes. Log: $logPath"
+  exit 0
+}
+
+$erp = $ErpUrl.TrimEnd('/')
+$headers = @{ 'x-sync-key' = $SyncKey }
+
+# Tally answers UTF-8 (sometimes UTF-16); WebClient with UTF-8 handles both
+# when Tally sends a BOM.
+function Ask-Tally([string]$xml) {
+  $wc = New-Object System.Net.WebClient
+  $wc.Encoding = [Text.Encoding]::UTF8
+  $wc.Headers.Add('Content-Type', 'text/xml; charset=utf-8')
+  try { return $wc.UploadString($Tally, 'POST', $xml) }
+  catch { throw "Tally is not answering on $Tally - is TallyPrime open with the company loaded, and port 9000 on? ($($_.Exception.Message))" }
+  finally { $wc.Dispose() }
+}
+
+function Send-Erp([string]$path, $body) {
+  $json = $body | ConvertTo-Json -Depth 6 -Compress
+  return Invoke-RestMethod -Method Post -Uri ($erp + $path) -Body ([Text.Encoding]::UTF8.GetBytes($json)) `
+    -ContentType 'application/json; charset=utf-8' -Headers $headers -TimeoutSec 300
+}
+
+try {
+  $q = if ($Days -gt 0) { "?days=$Days" } else { '' }
+  $plan = Invoke-RestMethod -Method Get -Uri ($erp + '/api/retail-sales/tally/agent' + $q) -Headers $headers -TimeoutSec 60
+
+  # The open companies (Settings on the ERP lists them to choose from).
+  $companiesXml = Ask-Tally $plan.companies
+  $companies = @([regex]::Matches($companiesXml, '<COMPANY[^>]*\bNAME="([^"]+)"') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+  if (-not $companies.Count) {
+    $companies = @([regex]::Matches($companiesXml, '<NAME[^>]*>([^<]+)</NAME>') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+  }
+  $companies = @($companies | Select-Object -Unique)
+  [void](Send-Erp '/api/retail-sales/tally/push' @{ companiesOnly = $true; companies = $companies; source = $env:COMPUTERNAME })
+
+  if ($Test) {
+    Log ("Tally OK at $Tally. Open companies: " + ($companies -join ' | '))
+    Log ("ERP OK at $erp. Jobs it would run now: " + @($plan.jobs).Count)
+    foreach ($j in @($plan.jobs)) { Log ("   {0}  {1} -> {2}" -f $j.company, $j.from, $j.to) }
+    exit 0
+  }
+
+  if (-not @($plan.jobs).Count) {
+    Log 'Nothing to sync yet - on the ERP set each branch''s Tally company and start date (Settings -> Tally).'
+    exit 0
+  }
+
+  foreach ($j in @($plan.jobs)) {
+    $replies = @{}
+    foreach ($p in $j.requests.PSObject.Properties) { $replies[$p.Name] = Ask-Tally ([string]$p.Value) }
+    $res = Send-Erp '/api/retail-sales/tally/push' @{
+      company = $j.company; from = $j.from; to = $j.to; replies = $replies; companies = $companies; source = $env:COMPUTERNAME
+    }
+    $parts = @()
+    foreach ($b in $res.branches.PSObject.Properties) { $parts += ('{0}: {1} days, {2} vouchers' -f $b.Name, $b.Value.days, $b.Value.vouchers) }
+    Log ("{0} {1} -> {2}: {3} vouchers read. {4}" -f $j.company, $j.from, $j.to, $res.vouchers, ($parts -join '; '))
+  }
+} catch {
+  $msg = $_.Exception.Message
+  try {
+    $detail = $_.ErrorDetails.Message
+    if ($detail) { $msg = "$msg $detail" }
+  } catch { }
+  Log "FAILED: $msg"
+  try { [void](Send-Erp '/api/retail-sales/tally/push' @{ error = $msg; source = $env:COMPUTERNAME }) } catch { }
+  exit 1
+}
