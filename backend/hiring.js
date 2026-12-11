@@ -1686,6 +1686,32 @@ function mountHiring(app, ctx) {
     return { ok: true, allClear };
   }));
 
+  // 11 Dec 2026: HR corrects a confirmed dues amount (Trupti's F&F was
+  // ₹17,450, the clearers had typed ₹4,900). Before the exit is closed only.
+  app.post('/api/hiring/exits/:id/dues-amount', requireAuth, route('hr', async (req) => {
+    const me = req.hire;
+    const { x, row } = await loadExit(req.params.id, me);
+    if ([X.DONE, X.WITHDRAWN].includes(x.status)) bad(`It is ${x.status}`);
+    const b = req.body || {};
+    const dues = x.dues.map((d) => ({ ...d }));
+    const ids = b.all ? dues.filter((d) => d.status === 'cleared').map((d) => d.id) : [String(b.clearer_id || '')];
+    const amount = String(b.amount ?? '').trim() === '' ? null : optMoney(b.amount, 'Amount');
+    const changed = [];
+    for (const id of ids) {
+      const d = dues.find((y) => y.id === id) || bad('That person is not on the clearance list');
+      if (d.status !== 'cleared') bad(`${d.name} has not confirmed yet`);
+      if (d.direction === 'nil') bad(`${d.name} marked Nil`);
+      if (d.amount === amount) continue;
+      changed.push(`${d.name}: ${d.amount == null ? '—' : inr(d.amount)} → ${amount == null ? '—' : inr(amount)}`);
+      Object.assign(d, { amount, edited_by: me.by, edited_at: new Date().toISOString() });
+    }
+    if (!changed.length) return { ok: true, changed: 0 };
+    const r = await pool.query(`UPDATE hire_exits SET dues=$1, updated_at=NOW() WHERE id=$2 AND dues=$3`, [JSON.stringify(dues), x.id, row.dues]);
+    if (!r.rowCount) bad('This record just changed — reload');
+    await logStep(x.id, 'Dues Amount Corrected', changed.join(' · '), actor(me));
+    return { ok: true, changed: changed.length };
+  }));
+
   const duesText = (y) => (y.direction === 'nil' ? 'Nil' : `${y.amount == null ? 'amount to be given' : inr(y.amount)} ${y.direction === 'payable' ? 'payable' : 'recoverable'}`);
 
   // Step 3b: the dues approver approves (→ leave contract) or sends the

@@ -1072,10 +1072,14 @@ window.Pages['hr-hiring'] = (() => {
     if (!x) return H.fail(new Error('Exit not found'));
     const dues = x.dues.length ? H.table(['Cleared By', 'Role', 'Status', 'Dues', 'Details'], x.dues.map((d) => [
       esc(d.name), esc(d.role), d.status === 'cleared' ? H.pill('Confirmed', 'success') : H.pill('Pending', 'warning'),
-      d.status === 'cleared' ? (d.direction === 'nil' ? 'Nil' : `${d.amount == null ? 'amount to come' : money(d.amount)} ${d.direction === 'payable' ? 'payable' : 'recover'}`) : '—',
+      d.status === 'cleared' ? (d.direction === 'nil' ? 'Nil' : `${d.amount == null ? 'amount to come' : money(d.amount)} ${d.direction === 'payable' ? 'payable' : 'recover'}`
+        + (D.me.staff && !['Completed', 'Withdrawn'].includes(x.status) ? ` <button class="btn-secondary btn-sm" data-due-edit="${esc(d.id)}" style="padding:1px 8px;font-size:11px;">Edit</button>` : '')) : '—',
       esc([d.note, d.at ? `${d.by || ''} ${H.fmtDate(d.at)}` : ''].filter(Boolean).join(' · ')),
     ])) : '';
-    const net = x.dues.reduce((s, d) => s + (d.direction === 'payable' ? Number(d.amount || 0) : d.direction === 'recoverable' ? -Number(d.amount || 0) : 0), 0);
+    // The settlement amount, once HR has set it, is the F&F figure — the
+    // clearers each state the whole dues, so their sum over-counts.
+    const net = x.settlement?.fnf_amount != null ? Number(x.settlement.fnf_amount)
+      : x.dues.reduce((s, d) => s + (d.direction === 'payable' ? Number(d.amount || 0) : d.direction === 'recoverable' ? -Number(d.amount || 0) : 0), 0);
     H.openModal({
       id: 'hh-xv', variant: 'drawer', width: 820, hideConfirm: true, cancelText: 'Close',
       title: `${x.id} · ${x.employee_name}`, subtitle: `${x.exit_type} · recorded by ${x.created_by_name} on ${H.fmtDate(x.created_at)}`,
@@ -1113,6 +1117,13 @@ window.Pages['hr-hiring'] = (() => {
           await H.post(`${base}/confirm`, { last_working_day: H.val('xc-lwd'), manager_id: H.val('xc-mgr'), note: H.val('xc-note').trim() });
           await done('Dues clearance started — everyone mailed');
         }));
+        document.querySelectorAll('[data-due-edit]').forEach((b) => b.addEventListener('click', (e) => busy(e.target, async () => {
+          const d = x.dues.find((y) => y.id === b.getAttribute('data-due-edit'));
+          const v = await Utils.showPrompt(`New amount (₹) for ${d.name}`, { title: 'Correct dues amount', value: d.amount ?? '' });
+          if (v == null) return;
+          await H.post(`${base}/dues-amount`, { clearer_id: d.id, amount: String(v).replace(/[,₹\s]/g, '') });
+          await done('Amount updated');
+        })));
         $('xd-go')?.addEventListener('click', (e) => busy(e.target, async () => {
           const body = { direction: H.val('xd-dir'), amount: H.val('xd-amt'), note: H.val('xd-note').trim() };
           if ($('xd-who')) { body.clearer_id = H.val('xd-who'); if (!body.clearer_id) throw new Error('Choose who cleared'); }
