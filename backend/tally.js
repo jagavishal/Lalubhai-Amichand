@@ -244,8 +244,10 @@ function guessRoles(ledgers) {
      → money came back from that party (and, if in cash, also cash received
      — it is in the drawer); a debtor debited → added to the party's credit.
    Returns Map day → { fields, credit: [{ party, sale, received, note }], vouchers }. */
-function buildDays(vouchers, { cfg = {}, ledgers = [], vtypeBase = {}, filterOwn = false } = {}) {
+function buildDays(vouchers, { cfg = {}, ledgers = [], vtypeBase = {}, filterOwn = false, knownParties = [] } = {}) {
   const roles = roleMap(cfg, ledgers);
+  // Credit parties the ERP already has (some are kept outside Sundry Debtors).
+  for (const p of knownParties) if (p && !roles.has(String(p).toLowerCase())) roles.set(String(p).toLowerCase(), 'party');
   const roleOf = (name) => roles.get(String(name).toLowerCase()) || 'other';
   const ownTypes = new Set(listOf(cfg.voucherTypes).map((x) => x.toLowerCase()));
   // Ledgers that only this branch uses (for a company shared by branches).
@@ -286,8 +288,12 @@ function buildDays(vouchers, { cfg = {}, ledgers = [], vtypeBase = {}, filterOwn
     const parties = new Map();
     let debits = 0;
     for (const e of v.entries) {
-      const role = roleOf(e.ledger);
+      let role = roleOf(e.ledger);
       if (e.dr > 0) debits += e.dr;
+      // On a sales bill the debit side is the customer: a ledger that is not
+      // cash / card / UPI / bank (a party kept outside Sundry Debtors) is a
+      // credit sale to it — round-off and discount lines aside.
+      if (role === 'other' && baseOf(v.type) === 'sales' && e.dr >= 1 && !/round|discount|rebate|rounding/i.test(e.ledger)) role = 'party';
       if (role === 'party') parties.set(e.ledger, r2((parties.get(e.ledger) || 0) + e.dr));
       else if (role in by) by[role] = r2(by[role] + e.dr);
     }

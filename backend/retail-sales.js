@@ -624,7 +624,8 @@ function mountRetailSales(app, ctx) {
     for (const [branch, b] of on) {
       if (b.company.trim().toLowerCase() !== company.toLowerCase()) continue;
       const shared = on.some(([o, x]) => o !== branch && x.company.trim().toLowerCase() === company.toLowerCase());
-      const { days, skipped } = tally.buildDays(vouchers, { cfg: b, ledgers: masters.ledgers, vtypeBase: masters.vtypeBase, filterOwn: shared });
+      const known = (await q(`SELECT DISTINCT party FROM retail_credit WHERE branch = $1 AND party <> ''`, [branch])).map((x) => x.party);
+      const { days, skipped } = tally.buildDays(vouchers, { cfg: b, ledgers: masters.ledgers, vtypeBase: masters.vtypeBase, filterOwn: shared, knownParties: known });
       const start = from < b.from ? b.from : from;
       if (start > to) continue;
       result[branch] = { from: start, to, vouchers: 0, days: 0, skipped };
