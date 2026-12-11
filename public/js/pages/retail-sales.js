@@ -450,6 +450,7 @@ window.Pages['retail-sales'] = (() => {
           3. PowerShell in that folder: <code>powershell -ex bypass -f .\tally-sync.ps1 -Test</code>, then <code>… -Install</code> (every 15 min). Backfill: <code>… -Days 40</code>.<br>
           <div style="margin-top:6px;">Sync key: ${T.key ? `<code style="font-size:11px;">${esc(T.key.slice(0, 6))}…${esc(T.key.slice(-4))}</code>` : '<i>none</i>'}
             ${T.keyFromEnv ? '(fixed on the server)' : `<button class="btn-secondary btn-sm" id="rs-t-key" style="margin-left:6px;">${T.key ? 'New key' : 'Make key'}</button>`}</div>
+          ${T.key ? '<button class="btn-primary btn-sm" id="rs-t-copy" style="margin-top:6px;">Copy install command</button> <span style="font-size:11.5px;color:#64748b;">paste it in PowerShell on the Tally server — downloads the agent and tests it</span>' : ''}
           ${last.agentAt ? `<div style="color:#64748b;">Agent last seen ${esc(when(last.agentAt))}${last.agent ? ` on ${esc(last.agent)}` : ''}</div>` : ''}
         </div>
         <div style="background:#f8fafc;border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.6;">
@@ -590,6 +591,13 @@ window.Pages['retail-sales'] = (() => {
       }
       H.toast('Filled the empty lists — check them, then Save');
     }));
+    $('rs-t-copy')?.addEventListener('click', async () => {
+      const cmd = `[Net.ServicePointManager]::SecurityProtocol='Tls12'; md C:\\ERP-Tally-Sync -Force | Out-Null; cd C:\\ERP-Tally-Sync; `
+        + `iwr -UseBasicParsing '${location.origin}/api/retail-sales/tally/agent-file' -Headers @{'x-sync-key'='${TALLY.key}'} -OutFile tally-sync.ps1; `
+        + 'powershell -ex bypass -f .\\tally-sync.ps1 -Test';
+      try { await navigator.clipboard.writeText(cmd); H.toast('Copied — paste it in PowerShell on the Tally server'); }
+      catch { H.fail(new Error('Could not copy — allow clipboard access and try again')); }
+    });
     $('rs-t-sync')?.addEventListener('click', async (e) => {
       const btn = e.target, out = $('rs-t-out');
       btn.disabled = true; out.textContent = 'Asking Tally…';
