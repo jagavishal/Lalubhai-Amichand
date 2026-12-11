@@ -734,6 +734,17 @@ function mountRetailSales(app, ctx) {
   app.get('/api/retail-sales/tally/agent.ps1', requireAuth, route('admin', async (req, res) => {
     const key = await syncKey();
     if (!key) bad('Make a sync key first');
+    sendAgent(req, res, key);
+  }));
+  // The same file for the Tally computer itself, by the key (no ERP login
+  // there): iwr <erp>/api/retail-sales/tally/agent-file -Headers @{'x-sync-key'='…'} -OutFile tally-sync.ps1
+  app.get('/api/retail-sales/tally/agent-file', async (req, res) => {
+    try {
+      if (!(await keyOk(req))) return res.status(401).json({ error: 'Bad sync key' });
+      sendAgent(req, res, await syncKey());
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  function sendAgent(req, res, key) {
     const fs = require('fs'), path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'tally-sync', 'tally-sync.ps1'), 'utf8');
     const origin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
@@ -742,7 +753,7 @@ function mountRetailSales(app, ctx) {
     res.setHeader('Content-Disposition', 'attachment; filename="tally-sync.ps1"');
     // Windows PowerShell 5 reads a BOM-less script as ANSI; the BOM keeps ₹ etc. intact.
     res.send(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(body.replace(/\r?\n/g, '\r\n'), 'utf8')]));
-  }));
+  }
 
   app.post('/api/retail-sales/tally/sync', requireAuth, route('admin', async (req) => {
     try { return { ok: true, results: await pull(req.body?.days) }; }
