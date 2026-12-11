@@ -114,16 +114,27 @@ try {
     exit 0
   }
 
+  # One company at a time: a company that is not open in Tally is logged
+  # and skipped, the others still sync.
+  $failed = 0
   foreach ($j in @($plan.jobs)) {
-    $replies = @{}
-    foreach ($p in $j.requests.PSObject.Properties) { $replies[$p.Name] = Ask-Tally ([string]$p.Value) }
-    $res = Send-Erp '/api/retail-sales/tally/push' @{
-      company = $j.company; from = $j.from; to = $j.to; replies = $replies; companies = $companies; source = $env:COMPUTERNAME
+    try {
+      $replies = @{}
+      foreach ($p in $j.requests.PSObject.Properties) { $replies[$p.Name] = Ask-Tally ([string]$p.Value) }
+      $res = Send-Erp '/api/retail-sales/tally/push' @{
+        company = $j.company; from = $j.from; to = $j.to; replies = $replies; companies = $companies; source = $env:COMPUTERNAME
+      }
+      $parts = @()
+      foreach ($b in $res.branches.PSObject.Properties) { $parts += ('{0}: {1} days, {2} vouchers' -f $b.Name, $b.Value.days, $b.Value.vouchers) }
+      Log ("{0} {1} -> {2}: {3} vouchers read. {4}" -f $j.company, $j.from, $j.to, $res.vouchers, ($parts -join '; '))
+    } catch {
+      $failed++
+      $msg = $_.Exception.Message
+      try { if ($_.ErrorDetails.Message) { $msg = "$msg $($_.ErrorDetails.Message)" } } catch { }
+      Log ("{0} {1} -> {2}: SKIPPED - {3}" -f $j.company, $j.from, $j.to, $msg)
     }
-    $parts = @()
-    foreach ($b in $res.branches.PSObject.Properties) { $parts += ('{0}: {1} days, {2} vouchers' -f $b.Name, $b.Value.days, $b.Value.vouchers) }
-    Log ("{0} {1} -> {2}: {3} vouchers read. {4}" -f $j.company, $j.from, $j.to, $res.vouchers, ($parts -join '; '))
   }
+  if ($failed) { exit 1 }
 } catch {
   $msg = $_.Exception.Message
   try {
