@@ -605,6 +605,9 @@ function mountRetailSales(app, ctx) {
     const r = p.replies || {};
     const masters = tally.parseMasters({ groups: r.groups, ledgers: r.ledgers, vtypes: r.vtypes });
     const vouchers = tally.parseVouchers(r.vouchers);
+    // A company that is not open in Tally answers with no ledgers at all —
+    // stop there, or its days would be cleared as "no vouchers".
+    if (!masters.ledgers.length) bad(`"${company}" is not open in Tally — open it there (the sync only reads it), then it syncs on the next run`);
     // Keep the ledger names seen, for the Settings lists.
     const seen = await readJson(T_MASTERS, {});
     seen[company.toLowerCase()] = {
