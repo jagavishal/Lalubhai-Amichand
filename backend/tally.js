@@ -93,13 +93,16 @@ function tallyDate(v) {
 /* ── Requests ─────────────────────────────────────────────────────── */
 
 const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const ymd = (iso) => iso.replace(/-/g, '');
+// Tally's own date words: 11-Dec-2026 (the plain 20261211 form is ignored
+// by some releases, which then send the whole year).
+const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const ymd = (iso) => { const [y, m, d] = iso.split('-'); return `${Number(d)}-${MONS[Number(m) - 1]}-${y}`; };
 
 function envelope(id, type, fetch, { company, from, to, filter } = {}) {
   const vars = ['<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>'];
   if (company) vars.push(`<SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY>`);
-  if (from) vars.push(`<SVFROMDATE>${ymd(from)}</SVFROMDATE>`);
-  if (to) vars.push(`<SVTODATE>${ymd(to)}</SVTODATE>`);
+  if (from) vars.push(`<SVFROMDATE TYPE="Date">${ymd(from)}</SVFROMDATE>`);
+  if (to) vars.push(`<SVTODATE TYPE="Date">${ymd(to)}</SVTODATE>`);
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>`
     + `<BODY><DESC><STATICVARIABLES>${vars.join('')}</STATICVARIABLES><TDL><TDLMESSAGE>`
     + `<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fetch}</FETCH>${filter ? `<FILTER>${id}Filter</FILTER>` : ''}</COLLECTION>`
@@ -117,7 +120,9 @@ function requests(company, from, to) {
     vouchers: envelope('ErpVouchers', 'Voucher',
       'Date, VoucherTypeName, VoucherNumber, PartyLedgerName, IsCancelled, IsOptional, IsDeleted, '
       + 'AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, LedgerEntries.LedgerName, LedgerEntries.Amount',
-      { company, from, to, filter: '$Date >= ##SVFromDate AND $Date <= ##SVToDate' }),
+      // The dates written into the filter too, so it holds whatever Tally
+      // makes of the period variables.
+      { company, from, to, filter: `$Date >= $$Date:"${ymd(from)}" AND $Date <= $$Date:"${ymd(to)}"` }),
   };
 }
 const companiesRequest = () => envelope('ErpCompanies', 'Company', 'Name');

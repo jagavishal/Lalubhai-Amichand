@@ -651,6 +651,9 @@ function mountRetailSales(app, ctx) {
     last.at = new Date().toISOString(); last.via = via; last.error = '';
     last.branches = { ...(last.branches || {}), ...Object.fromEntries(Object.entries(result).map(([b, x]) => [b, { ...x, at: last.at }])) };
     if (Array.isArray(p.companies)) last.companies = p.companies.slice(0, 50).map(String);
+    // What Tally actually sent (to see if it kept to the dates asked for).
+    const ds = vouchers.map((v) => v.day).sort();
+    last.read = { ...(last.read || {}), [company]: { asked: `${from}..${to}`, vouchers: vouchers.length, first: ds[0] || null, last: ds[ds.length - 1] || null, inRange: ds.filter((d) => d >= from && d <= to).length, at: last.at } };
     await writeJson(T_LAST, last);
     return { company, from, to, vouchers: vouchers.length, branches: result };
   }
