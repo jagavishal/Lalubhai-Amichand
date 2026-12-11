@@ -83,10 +83,31 @@ function Ask-Tally([string]$xml) {
   finally { $wc.Dispose() }
 }
 
+# Tally sends every field of every object, however little was asked for.
+# Keep only what the ERP reads: the voucher / master elements, their ledger
+# entry lists and a few plain fields. Every other *.LIST block (inventory,
+# bill / bank / cost-centre allocations, addresses …) goes whole, so no
+# AMOUNT from inside one can be mistaken for the entry's own.
+$keepLeaf = 'DATE|VOUCHERTYPENAME|VOUCHERNUMBER|PARTYLEDGERNAME|ISCANCELLED|ISOPTIONAL|ISDELETED|LEDGERNAME|AMOUNT|PARENT|NAME|RESERVEDNAME|LINEERROR'
+$reList = New-Object Text.RegularExpressions.Regex '<(?!(?:ALL)?LEDGERENTRIES\.LIST[\s>])([A-Z0-9_.]+\.LIST)\b[^>]*>(?:(?!<\1[\s>])[\s\S])*?</\1>', 'Compiled'
+$reLeaf = New-Object Text.RegularExpressions.Regex ('<(?!(?:' + $keepLeaf + ')[\s>/])([A-Z0-9_.]+)(?:\s[^>]*)?>[^<]*</\1>|<(?!(?:' + $keepLeaf + ')[\s>/])[A-Z0-9_.]+(?:\s[^>]*)?/>'), 'Compiled'
+function Slim-Xml([string]$xml) {
+  $prev = -1
+  while ($prev -ne $xml.Length) { $prev = $xml.Length; $xml = $reList.Replace($xml, '') }
+  $xml = $reLeaf.Replace($xml, '')
+  return [regex]::Replace($xml, '>\s+<', '><')
+}
+
 function Send-Erp([string]$path, $body) {
   $json = $body | ConvertTo-Json -Depth 6 -Compress
-  return Invoke-RestMethod -Method Post -Uri ($erp + $path) -Body ([Text.Encoding]::UTF8.GetBytes($json)) `
-    -ContentType 'application/json; charset=utf-8' -Headers $headers -TimeoutSec 300
+  $raw = [Text.Encoding]::UTF8.GetBytes($json)
+  # gzip on the wire (the ERP inflates it); the 10 MB cap counts the inflated JSON.
+  $ms = New-Object IO.MemoryStream
+  $gz = New-Object IO.Compression.GZipStream($ms, [IO.Compression.CompressionMode]::Compress)
+  $gz.Write($raw, 0, $raw.Length); $gz.Close()
+  $h = @{ 'x-sync-key' = $SyncKey; 'Content-Encoding' = 'gzip' }
+  return Invoke-RestMethod -Method Post -Uri ($erp + $path) -Body $ms.ToArray() `
+    -ContentType 'application/json; charset=utf-8' -Headers $h -TimeoutSec 300
 }
 
 try {
@@ -120,7 +141,13 @@ try {
   foreach ($j in @($plan.jobs)) {
     try {
       $replies = @{}
-      foreach ($p in $j.requests.PSObject.Properties) { $replies[$p.Name] = Ask-Tally ([string]$p.Value) }
+      $sizes = @()
+      foreach ($p in $j.requests.PSObject.Properties) {
+        $full = Ask-Tally ([string]$p.Value)
+        $replies[$p.Name] = Slim-Xml $full
+        $sizes += ('{0} {1:N0}->{2:N0} KB' -f $p.Name, ($full.Length / 1KB), ($replies[$p.Name].Length / 1KB))
+      }
+      Log ("{0} {1} -> {2}: Tally replies {3}" -f $j.company, $j.from, $j.to, ($sizes -join ', '))
       $res = Send-Erp '/api/retail-sales/tally/push' @{
         company = $j.company; from = $j.from; to = $j.to; replies = $replies; companies = $companies; source = $env:COMPUTERNAME
       }
