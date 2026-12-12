@@ -62,10 +62,22 @@ if ($Install) {
     -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)
   $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 14)
-  # This Windows user, only while logged on — Tally runs in that session.
-  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-  Write-Host "Scheduled '$TaskName' every 15 minutes. Log: $logPath"
+  # As SYSTEM: runs whether or not anyone is logged on, and reads whichever
+  # Tally on this server answers on the port (any user's session). Needs an
+  # Administrator PowerShell; without one, falls back to this user while
+  # logged on (stops when the session ends).
+  $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if ($admin) {
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+  } else {
+    Write-Host 'NOTE: not an Administrator PowerShell - the task will only run while this user is logged on.' -ForegroundColor Yellow
+    Write-Host '      For a task that always runs: right-click PowerShell -> Run as administrator, then run -Install again.' -ForegroundColor Yellow
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
+  }
+  # Also at start-up, so a server restart does not stop it.
+  $boot = New-ScheduledTaskTrigger -AtStartup
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $boot) -Principal $principal -Settings $settings -Force | Out-Null
+  Write-Host ("Scheduled '$TaskName' every 15 minutes as {0}. Log: $logPath" -f $(if ($admin) { 'SYSTEM (always on)' } else { 'this user (only while logged on)' }))
   exit 0
 }
 
