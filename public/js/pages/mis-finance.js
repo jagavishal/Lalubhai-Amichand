@@ -89,6 +89,7 @@ window.Pages['mis-finance'] = (() => {
         .mf-pf tr.G td { font-weight:800; color:#0f172a; border-top:1.5px solid #0f172a; border-bottom:1.5px solid #0f172a; background:#f8fafc; }
         .mf-pf tr.G td:first-child { background:#f8fafc; }
         .mf-pf tr.memo td { font-style:italic; color:#64748b; }
+        .mf-pf tr.gend td { border-bottom:1.5px solid #334155; }
         .mf-pf tr.sec td { font-weight:800; color:#0f172a; padding-top:10px; text-align:left; }
         .mf-pf tr.chk td { color:#64748b; font-size:12px; }
         .mf-pf tr.chk td.bad { color:#dc2626; font-weight:700; }
@@ -871,13 +872,13 @@ window.Pages['mis-finance'] = (() => {
     const table = `<table class="mf-tbl mf-pf"><thead><tr><th>Particulars</th>${ANN_MON.map((m) => `<th>${m}</th>`).join('')}</tr></thead><tbody>
       ${row('Opening Stock (Kgs)', (m) => nf(m.open && m.open.qty))}
       ${row('Opening Stock (₹)', (m) => nf(m.open && m.open.amt))}
-      ${row('Opening Stock Rate per KG', (m) => nf(rate(m.open)), 'memo')}
+      ${row('Opening Stock Rate per KG', (m) => nf(rate(m.open)), 'memo gend')}
       ${row('Purchases (Kgs)', (m) => nf(m.purch.qty), 'memo')}
       ${row('Purchases (₹)', (m) => nf(m.purch.amt), 'memo')}
-      ${row('Purchase Stock Rate per KG', (m) => nf(rate(m.purch)), 'memo')}
+      ${row('Purchase Stock Rate per KG', (m) => nf(rate(m.purch)), 'memo gend')}
       ${row('Sales (Kgs)', (m) => nf(m.sales.qty), 'memo')}
       ${row('Sales (₹)', (m) => nf(m.sales.amt), 'memo')}
-      ${row('Sales Stock Rate per KG', (m) => nf(rate(m.sales)), 'memo')}
+      ${row('Sales Stock Rate per KG', (m) => nf(rate(m.sales)), 'memo gend')}
       ${row('Closing Stock (Kgs)', (m) => nf(m.close && m.close.qty))}
       ${row('Closing Stock Rate per KG', (m) => nf(m.close && (m.close.rate != null ? m.close.rate : rate(m.close))), 'memo')}
       ${row('<b>Closing Stock (₹)</b>', (m) => (m.close ? '<b>' + nf(m.close.amt) + '</b>' : ''), 'G')}
