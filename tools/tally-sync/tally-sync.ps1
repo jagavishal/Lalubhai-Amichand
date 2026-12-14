@@ -84,15 +84,70 @@ if ($Install) {
 $erp = $ErpUrl.TrimEnd('/')
 $headers = @{ 'x-sync-key' = $SyncKey }
 
-# Tally answers UTF-8 (sometimes UTF-16); WebClient with UTF-8 handles both
-# when Tally sends a BOM.
-function Ask-Tally([string]$xml) {
-  $wc = New-Object System.Net.WebClient
-  $wc.Encoding = [Text.Encoding]::UTF8
-  $wc.Headers.Add('Content-Type', 'text/xml; charset=utf-8')
-  try { return $wc.UploadString($Tally, 'POST', $xml) }
-  catch { throw "Tally is not answering on $Tally - is TallyPrime open with the company loaded, and port 9000 on? ($($_.Exception.Message))" }
-  finally { $wc.Dispose() }
+# Tally answers UTF-8 (sometimes UTF-16 with a BOM).
+function Ask-Tally([string]$xml, [int]$TimeoutSec = 120) {
+  try {
+    $req = [Net.HttpWebRequest]::Create($Tally)
+    $req.Method = 'POST'; $req.ContentType = 'text/xml; charset=utf-8'
+    $req.Timeout = $TimeoutSec * 1000; $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $bytes = [Text.Encoding]::UTF8.GetBytes($xml)
+    $req.ContentLength = $bytes.Length
+    $st = $req.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
+    $resp = $req.GetResponse()
+    $ms = New-Object IO.MemoryStream
+    $resp.GetResponseStream().CopyTo($ms); $resp.Close()
+    $b = $ms.ToArray()
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+    if ($b.Length -ge 4 -and $b[1] -eq 0 -and $b[3] -eq 0) { return [Text.Encoding]::Unicode.GetString($b) }
+    return [Text.Encoding]::UTF8.GetString($b)
+  } catch { throw "Tally is not answering on $Tally - is TallyPrime open with the company loaded, and port 9000 on? ($($_.Exception.Message))" }
+}
+function Company-Names([string]$xml) {
+  $n = @([regex]::Matches($xml, '<COMPANY[^>]*\bNAME="([^"]+)"') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+  if (-not $n.Count) { $n = @([regex]::Matches($xml, '<NAME[^>]*>([^<]+)</NAME>') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) }) }
+  return ,@($n | Select-Object -Unique)
+}
+
+# ── Our own hidden Tally, for when nobody has one open ─────────────────
+# Started only when no Tally answers on the port, with just the companies
+# the ERP needs, and closed again (only that process, by its id) when the
+# run ends. It only reads.
+$pidFile = Join-Path $here 'own-tally.pid'
+$script:own = $null
+function Stop-OwnTally {
+  if ($script:own -and -not $script:own.HasExited) {
+    try { Stop-Process -Id $script:own.Id -Force -ErrorAction Stop; Log "closed our Tally (pid $($script:own.Id))" } catch { }
+  }
+  $script:own = $null
+  Remove-Item $pidFile -ErrorAction SilentlyContinue
+}
+# A Tally we started in an earlier run that did not get closed (run killed).
+if (Test-Path $pidFile) {
+  $old = Get-Process -Id ([int](Get-Content $pidFile -Raw)) -ErrorAction SilentlyContinue
+  if ($old -and $old.ProcessName -like 'tally*') { try { Stop-Process -Id $old.Id -Force; Log "closed a Tally left over from an earlier run (pid $($old.Id))" } catch { } }
+  Remove-Item $pidFile -ErrorAction SilentlyContinue
+}
+function Start-OwnTally($auto, [string[]]$want, [string]$companiesReq) {
+  if (-not $auto -or -not $auto.exe) { return $null }
+  if (-not (Test-Path $auto.exe)) { throw "Tally not found at $($auto.exe)" }
+  $a = @(@($auto.load) | Where-Object { $_ } | ForEach-Object { "/LOAD:$_" })
+  Log ("no Tally answering - starting our own: {0} {1}" -f $auto.exe, ($a -join ' '))
+  $p = Start-Process -FilePath $auto.exe -ArgumentList $a -WorkingDirectory (Split-Path $auto.exe) -PassThru
+  $script:own = $p
+  Set-Content -Path $pidFile -Value $p.Id
+  $wait = if ($auto.waitSec) { [int]$auto.waitSec } else { 180 }
+  $until = (Get-Date).AddSeconds($wait)
+  $names = @()
+  while ((Get-Date) -lt $until) {
+    Start-Sleep -Seconds 5
+    if ($p.HasExited) { throw "our Tally closed by itself (exit code $($p.ExitCode))" }
+    try { $names = @(Company-Names (Ask-Tally $companiesReq 10)) } catch { continue }
+    $missing = @($want | Where-Object { $names -notcontains $_ })
+    if (-not $missing.Count) { break }
+  }
+  if (-not $names.Count) { throw "our Tally did not answer within $wait s" }
+  Log ("our Tally is up (pid {0}) with: {1}" -f $p.Id, ($names -join ' | '))
+  return ,@($names)
 }
 
 # Tally sends every field of every object, however little was asked for.
@@ -127,22 +182,25 @@ try {
   $plan = Invoke-RestMethod -Method Get -Uri ($erp + '/api/retail-sales/tally/agent' + $q) -Headers $headers -TimeoutSec 60
 
   # The open companies (Settings on the ERP lists them to choose from).
-  $companiesXml = Ask-Tally $plan.companies
-  $companies = @([regex]::Matches($companiesXml, '<COMPANY[^>]*\bNAME="([^"]+)"') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
-  if (-not $companies.Count) {
-    $companies = @([regex]::Matches($companiesXml, '<NAME[^>]*>([^<]+)</NAME>') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+  # Nobody's Tally answering: start our own, if the ERP says where it is.
+  $want = @(@($plan.jobs) | ForEach-Object { $_.company } | Select-Object -Unique)
+  try { $companies = @(Company-Names (Ask-Tally $plan.companies 15)) }
+  catch {
+    if (-not ($plan.autostart -and $plan.autostart.exe)) { throw }
+    $companies = @(Start-OwnTally $plan.autostart $want $plan.companies)
   }
-  $companies = @($companies | Select-Object -Unique)
   [void](Send-Erp '/api/retail-sales/tally/push' @{ companiesOnly = $true; companies = $companies; source = $env:COMPUTERNAME })
 
   if ($Test) {
     Log ("Tally OK at $Tally. Open companies: " + ($companies -join ' | '))
     Log ("ERP OK at $erp. Jobs it would run now: " + @($plan.jobs).Count)
     foreach ($j in @($plan.jobs)) { Log ("   {0}  {1} -> {2}" -f $j.company, $j.from, $j.to) }
+    Stop-OwnTally
     exit 0
   }
 
   if (-not @($plan.jobs).Count) {
+    Stop-OwnTally
     Log 'Nothing to sync yet - on the ERP set each branch''s Tally company and start date (Settings -> Tally).'
     exit 0
   }
@@ -173,6 +231,7 @@ try {
       Log ("{0} {1} -> {2}: SKIPPED - {3}" -f $j.company, $j.from, $j.to, $msg)
     }
   }
+  Stop-OwnTally
   if ($failed) { exit 1 }
 } catch {
   $msg = $_.Exception.Message
@@ -180,6 +239,7 @@ try {
     $detail = $_.ErrorDetails.Message
     if ($detail) { $msg = "$msg $detail" }
   } catch { }
+  Stop-OwnTally
   Log "FAILED: $msg"
   try { [void](Send-Erp '/api/retail-sales/tally/push' @{ error = $msg; source = $env:COMPUTERNAME }) } catch { }
   exit 1

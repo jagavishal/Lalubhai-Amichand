@@ -651,7 +651,7 @@ function mountRetailSales(app, ctx) {
     const last = await readJson(T_LAST, {});
     last.at = new Date().toISOString(); last.via = via; last.error = '';
     last.branches = { ...(last.branches || {}), ...Object.fromEntries(Object.entries(result).map(([b, x]) => [b, { ...x, at: last.at }])) };
-    if (Array.isArray(p.companies)) last.companies = p.companies.slice(0, 50).map(String);
+    if (p.companies) last.companies = [].concat(p.companies).slice(0, 50).map(String);
     // What Tally actually sent (to see if it kept to the dates asked for).
     const ds = vouchers.map((v) => v.day).sort();
     last.read = { ...(last.read || {}), [company]: { asked: `${from}..${to}`, vouchers: vouchers.length, first: ds[0] || null, last: ds[ds.length - 1] || null, inRange: ds.filter((d) => d >= from && d <= to).length, at: last.at } };
@@ -712,6 +712,13 @@ function mountRetailSales(app, ctx) {
     const url = String(b.url || '').trim();
     if (url && !/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(url)) bad('Tally address looks like http://1.2.3.4:9000');
     const out = { url, days: Math.min(Math.max(Number(b.days) || 3, 1), 31), every: Math.min(Math.max(Number(b.every) || 15, 5), 720), branches: {} };
+    // The agent starts its own hidden Tally when none answers: the exe and the
+    // company numbers (folder names under Tally's data path) to load.
+    const au = b.autostart || {};
+    const exe = String(au.exe || '').trim();
+    if (exe && !/^[A-Za-z]:\\[^"<>|?*]+\.exe$/i.test(exe)) bad('Tally program path looks like C:\\Tally Prime\\tally.exe');
+    const load = tally.listOf(au.load).filter((x) => /^\d{1,9}$/.test(x)).slice(0, 10);
+    if (exe) out.autostart = { exe, load, waitSec: Math.min(Math.max(Number(au.waitSec) || 180, 30), 600) };
     for (const [name, x] of Object.entries(b.branches || {})) {
       const branch = list.find((l) => l.toLowerCase() === name.toLowerCase());
       if (!branch || !x) continue;
@@ -783,14 +790,14 @@ function mountRetailSales(app, ctx) {
   }
   app.get('/api/retail-sales/tally/agent', (req, res) => agentRoute(req, res, async () => {
     const cfg = await tallyCfg();
-    return { jobs: jobs(cfg, req.query.days), companies: tally.companiesRequest() };
+    return { jobs: jobs(cfg, req.query.days), companies: tally.companiesRequest(), autostart: cfg.autostart || null };
   }));
   app.post('/api/retail-sales/tally/push', (req, res) => agentRoute(req, res, async () => {
     const b = req.body || {};
     if (b.error) { await noteError(`Agent on ${b.source || 'Tally PC'}: ${b.error}`, 'agent'); return { ok: true }; }
     if (b.companiesOnly) {
       const last = await readJson(T_LAST, {});
-      await writeJson(T_LAST, { ...last, companies: (b.companies || []).slice(0, 50).map(String), agentAt: new Date().toISOString(), agent: String(b.source || '') });
+      await writeJson(T_LAST, { ...last, companies: [].concat(b.companies || []).slice(0, 50).map(String), agentAt: new Date().toISOString(), agent: String(b.source || '') });
       return { ok: true };
     }
     return ingest(b, 'agent ' + String(b.source || ''));
