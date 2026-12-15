@@ -463,6 +463,22 @@ window.Pages['hr-leave'] = (() => {
     }));
   }
 
+  /* PL rules (15 Dec 2026): at least 3 days, applied at least 14 days
+     before it starts. No emergency exception — EL is its own leave type. */
+  const PL_MIN_DAYS = 3, PL_NOTICE_DAYS = 14;
+  function plRuleError(fromISO, days) {
+    if (days < PL_MIN_DAYS) return `Privilege Leave must be for at least ${PL_MIN_DAYS} days.`;
+    const earliest = new Date(H.todayISO() + 'T00:00:00Z');
+    earliest.setUTCDate(earliest.getUTCDate() + PL_NOTICE_DAYS);
+    const e = earliest.toISOString().slice(0, 10);
+    if (fromISO && fromISO < e) return `Privilege Leave must be applied at least ${PL_NOTICE_DAYS} days in advance — earliest start date today is ${e.split('-').reverse().join('-')}.`;
+    return '';
+  }
+  function requestedDaysFor(p) {
+    if (p.half_day && p.half_day !== 'full') return 0.5;
+    return Math.max(0, Math.round((new Date(p.to_date) - new Date(p.from_date)) / 864e5) + 1);
+  }
+
   function openApply(onDone) {
     const admin = H.isAdmin();
     // Active record AND login not switched off on the Users page.
@@ -488,11 +504,7 @@ window.Pages['hr-leave'] = (() => {
       ${H.select('hrla-backup', 'Backup Person', '',
         emps, { placeholder: 'Who covers your work — optional', span: 2,
                 hint: 'Shown on the dashboard next to your name while you are away' })}
-      <label id="hrla-emg-wrap" style="grid-column:1/-1;display:none;align-items:flex-start;gap:8px;font-size:12.5px;color:#0f172a;
-             background:#fff7ed;border:1px solid #fed7aa;border-radius:9px;padding:9px 11px;cursor:pointer;">
-        <input type="checkbox" id="hrla-emg" style="margin-top:2px;">
-        <span><b>Emergency PL</b> — no 21-day notice needed (still minimum 3 days). Taken from the PL balance; write the emergency in Reason.</span>
-      </label>
+      <div id="hrla-pl-note" style="grid-column:1/-1;display:none;font-size:12.5px;border-radius:9px;padding:9px 11px;"></div>
       <div id="hrla-lwp-note" style="grid-column:1/-1;display:none;font-size:12.5px;color:#0f172a;
            background:#f1f5f9;border:1px solid #cbd5e1;border-radius:9px;padding:9px 11px;">
         <b>Unpaid Leave</b> — no balance needed; salary is cut for these days.
@@ -592,11 +604,20 @@ window.Pages['hr-leave'] = (() => {
                 + `${half.value === 'full' ? '&nbsp;· counted as calendar days' : '&nbsp;· half day'}</span>`
               : `<span style="font-size:12.5px;font-weight:500;color:#b45309;">Pick both dates</span>`;
           }
-          // The Emergency tick only means something on a PL.
-          const emgWrap = document.getElementById('hrla-emg-wrap');
-          if (emgWrap) {
-            emgWrap.style.display = type.value === 'PL' ? 'flex' : 'none';
-            if (type.value !== 'PL') document.getElementById('hrla-emg').checked = false;
+          // PL rules, shown before submit: green when met, red when not.
+          const plNote = document.getElementById('hrla-pl-note');
+          if (plNote) {
+            const isPl = type.value === 'PL';
+            plNote.style.display = isPl ? 'block' : 'none';
+            if (isPl) {
+              const err = plRuleError(from.value, days);
+              plNote.style.background = err ? '#fef2f2' : '#f0fdf4';
+              plNote.style.border = `1px solid ${err ? '#fecaca' : '#bbf7d0'}`;
+              plNote.style.color = err ? '#b91c1c' : '#166534';
+              plNote.innerHTML = err
+                ? `<b>Cannot apply:</b> ${H.esc(err)}`
+                : `<b>Privilege Leave</b> — minimum ${PL_MIN_DAYS} days, applied at least ${PL_NOTICE_DAYS} days in advance.`;
+            }
           }
           const lwpNote = document.getElementById('hrla-lwp-note');
           if (lwpNote) lwpNote.style.display = type.value === 'LWP' ? 'block' : 'none';
@@ -610,7 +631,6 @@ window.Pages['hr-leave'] = (() => {
           employeeId: admin ? H.val('hrla-emp') : undefined,
           leave_type: H.val('hrla-type'), half_day: H.val('hrla-half'),
           from_date: H.val('hrla-from'), to_date: H.val('hrla-to'), reason: H.val('hrla-reason'),
-          emergency: H.val('hrla-type') === 'PL' && !!document.getElementById('hrla-emg')?.checked,
           // The picker holds employee ids; the row stores the display name, so
           // every screen that lists today's leave can show it without a join.
           backup_name: (() => {
@@ -620,6 +640,12 @@ window.Pages['hr-leave'] = (() => {
           })(),
         };
         if (admin && !payload.employeeId) { H.toast('Pick an employee', 'error'); throw new Error('validation'); }
+        // An employee's own PL is blocked here as well as on the server. HR
+        // recording one for somebody else is left to the server, which allows it.
+        if (!admin && payload.leave_type === 'PL') {
+          const err = plRuleError(payload.from_date, requestedDaysFor(payload));
+          if (err) { H.toast(err, 'error'); throw new Error('validation'); }
+        }
         const r = await H.post('/api/hr/leaves', payload);
         // The next open must not show a stale balance.
         Object.keys(_balCache).forEach((k) => delete _balCache[k]);

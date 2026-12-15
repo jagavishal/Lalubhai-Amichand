@@ -2865,43 +2865,33 @@ function mountHrms(app, ctx) {
               pending against it count, or three pending requests could each
               pass on their own. EL (no quota — it is for emergencies) and LWP
               sit outside this.
-           2. PL of more than 4 days is applied for at least 3 weeks (21
-              days) before it starts. HR raising one on somebody's behalf is
-              recording it, often after the fact, so that is exempt.
+           2. PL notice and minimum length — see the 15 Dec 2026 block below.
+              HR raising one on somebody's behalf is recording it, often
+              after the fact, so that is exempt.
            3. A PL of more than 4 days cannot follow another PL of more than
               4 days: when the applicant's previous leave was such a PL, this
               one has to be shorter or another type.
-           Rule 3 applies to long PL only (23 Oct 2026); rule 2 covers every
-           PL since 15 Dec 2026 (see below). */
+           Rule 3 applies to long PL only (23 Oct 2026). */
         let warning = null;
         const dmy = (iso) => String(iso || '').split('-').reverse().join('-');
         const onBehalf = isAdminUser(user) && !!employeeId && (await selfEmployee(user))?.id !== employeeId;
         const PL_LONG = 4;   // days — rule 3 applies above this
         const longPl = code === 'PL' && days > PL_LONG;
-        /* An emergency PL (26 Oct 2026, "PL mai emg leave ka bhi option") is
-           taken from the PL balance like any other, but nobody can give three
-           weeks' notice of an emergency — so it skips rule 2. It must say why,
-           and the reason is marked so the approver sees it was an emergency. */
-        const emergencyPl = code === 'PL' && (b.emergency === true || b.emergency === 'true' || b.emergency === 1);
-        if (emergencyPl) {
-          const why = String(b.reason || '').trim().replace(/^\[Emergency\]\s*/i, '');
-          if (!why) return res.status(400).json({ error: 'An emergency PL needs a reason — say what the emergency is.' });
-          b.reason = '[Emergency] ' + why;
-        }
-        /* 15 Dec 2026: every PL is at least 3 days, and every PL (not only
-           the long ones) is applied for 21 days ahead. Emergency PL still
-           skips the notice; HR recording on somebody's behalf skips both. */
-        const PL_MIN = 3;
+        /* 15 Dec 2026: every PL is at least 3 days and applied at least 14
+           days before it starts. The emergency-PL exception is gone ("PL mai
+           koi EL nhi hoti") — EL is its own leave type. HR recording leave on
+           somebody's behalf skips both. */
+        const PL_MIN = 3, PL_NOTICE = 14;
         if (code === 'PL' && !onBehalf && days < PL_MIN) {
           return res.status(400).json({
             error: `Privilege Leave must be for at least ${PL_MIN} days — this request is ${days} day${days === 1 ? '' : 's'}. For a shorter leave use CL or another type.`,
           });
         }
-        if (code === 'PL' && !onBehalf && !emergencyPl) {
+        if (code === 'PL' && !onBehalf) {
           const today = isoDate(new Date());
-          if (from < addDays(today, 21)) {
+          if (from < addDays(today, PL_NOTICE)) {
             return res.status(400).json({
-              error: `Privilege Leave must be applied for at least 21 days in advance — the earliest start date for it today is ${dmy(addDays(today, 21))}.`,
+              error: `Privilege Leave must be applied at least ${PL_NOTICE} days in advance — the earliest start date for it today is ${dmy(addDays(today, PL_NOTICE))}.`,
             });
           }
         }
