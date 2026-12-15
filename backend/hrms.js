@@ -1571,7 +1571,13 @@ function mountHrms(app, ctx) {
           // user_id rides along so the Users list can show which login each
           // employee record belongs to. Names and departments only — the
           // salary-bearing columns stay behind /api/hr/employees.
-          q(`SELECT id, user_id, name, designation, department, branch, status, bio_code FROM hr_employees WHERE ${NOT_MANAGEMENT} ORDER BY name ASC`),
+          // login_active (15 Dec 2026): 0 when the linked login is switched off
+          // on the Users page, so pickers can leave out people who have left
+          // even if their employee record still says Active.
+          q(`SELECT id, user_id, name, designation, department, branch, status, bio_code,
+                    CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = hr_employees.user_id AND u.active = 0)
+                         THEN 0 ELSE 1 END AS login_active
+               FROM hr_employees WHERE ${NOT_MANAGEMENT} ORDER BY name ASC`),
           leaveTypes(),
           getSettings(),
           // The app-wide departments master, so the HR Department dropdown offers
@@ -3554,7 +3560,9 @@ function mountHrms(app, ctx) {
           : ((await selfEmployee(req.session?.user))?.id || NO_MATCH);
         const emps = scopedId
           ? await q(`SELECT id, name, department, branch FROM hr_employees WHERE id = $1`, [scopedId])
-          : await q(`SELECT id, name, department, branch FROM hr_employees WHERE status = 'Active' AND ${NOT_MANAGEMENT} ORDER BY id ASC`);
+          : await q(`SELECT id, name, department, branch FROM hr_employees WHERE status = 'Active' AND ${NOT_MANAGEMENT}
+                        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = hr_employees.user_id AND u.active = 0)
+                      ORDER BY id ASC`);
         const stored = await q(`SELECT * FROM hr_leave_balances WHERE year = $1`, [year]).catch(() => []);
         const byKey = {};
         for (const s of stored) byKey[s.employee_id + '|' + s.type_code] = s;

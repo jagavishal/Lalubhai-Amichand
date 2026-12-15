@@ -465,7 +465,8 @@ window.Pages['hr-leave'] = (() => {
 
   function openApply(onDone) {
     const admin = H.isAdmin();
-    const emps = (_masters.employees || []).filter((e) => e.status === 'Active')
+    // Active record AND login not switched off on the Users page.
+    const emps = (_masters.employees || []).filter((e) => e.status === 'Active' && Number(e.login_active ?? 1) !== 0)
       .map((e) => ({ value: e.id, label: `${e.name} (${e.id})` }));
     // A non-admin applies for themselves; the server takes the employee from
     // the session, so the picker is only shown to HR applying on someone's behalf.
