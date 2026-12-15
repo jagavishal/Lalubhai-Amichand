@@ -1476,6 +1476,21 @@ function mountHrms(app, ctx) {
     const nowApproved = /^approved$/i.test(String(status || ''));
     let balanceAfter = null;
 
+    /* No approval past the balance. The apply form already checks, but a
+       request can sit pending while the balance shrinks (another leave
+       approved, a sheet reload), and LV0139 went through that gap: 10 PL
+       approved on 5 left, PL −5. Re-check at the moment of approval; the
+       excess has to be applied as LWP instead. EL has no quota here. */
+    if (!wasApproved && nowApproved && lv.employee_id && days && code !== 'LWP' && code !== 'EL') {
+      const available = balanceOf(await ensureBalance(lv.employee_id, year, code));
+      if (days > available) {
+        return {
+          insufficient: true, available, code, days,
+          message: `${lv.user_name || lv.employee_id} has only ${Math.max(0, available)} ${code} day(s) left for ${year} — this request is for ${days}. Reject it and have them apply ${Math.max(0, available) ? `${Math.max(0, available)} day(s) ${code} + the rest as LWP` : 'as LWP'}.`,
+        };
+      }
+    }
+
     // The read above and the balance/status writes below used to be two
     // separate steps with nothing tying them together. A request can
     // legitimately be decided by more than one person (named approver,
@@ -3487,6 +3502,7 @@ function mountHrms(app, ctx) {
         const decision = await applyLeaveDecision(id, status, req.session?.user?.name || '');
         if (!decision) return res.status(404).json({ error: 'Leave request not found' });
         if (decision.alreadyDecided) return res.status(409).json({ error: 'This request was just decided by someone else' });
+        if (decision.insufficient) return res.status(400).json({ error: decision.message });
         if (b.comments != null) {
           await pool.query(`UPDATE leaves SET approver_comments = $1 WHERE id = $2`, [b.comments, id]);
         }

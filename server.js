@@ -6986,6 +6986,7 @@ app.patch('/api/leaves', requireAuth, requireAdmin, async (req, res) => {
     const decision = await hrms.applyLeaveDecision(body.id, body.status, req.session?.user?.name || '');
     if (!decision) return res.status(404).json({ error:'Leave request not found' });
     if (decision.alreadyDecided) return res.status(409).json({ error: 'This request was just decided by someone else' });
+    if (decision.insufficient) return res.status(400).json({ error: decision.message });
     return res.json({ success:true, balanceAfter: decision.balanceAfter });
   } catch (err) { return res.status(500).json({ error:err.message }); }
 });
@@ -7414,6 +7415,14 @@ app.post('/leave-action', async (req, res) => {
     // this call — the balance was not moved a second time; show the same
     // "already decided" page the pre-check above would have shown.
     if (decision?.alreadyDecided) return res.send(_alreadyPage(row));
+    if (decision?.insufficient) {
+      return res.send(_leaveActionPage({
+        title: 'Not approved — not enough leave balance', tone: 'bad',
+        lead: escHtml(decision.message),
+        rows: _leaveRows(row),
+        note: 'The request is still pending. Reject it from the ERP so they can re-apply.',
+      }));
+    }
 
     const good = status === 'Approved';
     res.send(_leaveActionPage({
