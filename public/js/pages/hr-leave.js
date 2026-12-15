@@ -468,7 +468,7 @@ window.Pages['hr-leave'] = (() => {
       <label id="hrla-emg-wrap" style="grid-column:1/-1;display:none;align-items:flex-start;gap:8px;font-size:12.5px;color:#0f172a;
              background:#fff7ed;border:1px solid #fed7aa;border-radius:9px;padding:9px 11px;cursor:pointer;">
         <input type="checkbox" id="hrla-emg" style="margin-top:2px;">
-        <span><b>Emergency PL</b> — no 3-week notice needed. Taken from the PL balance; write the emergency in Reason.</span>
+        <span><b>Emergency PL</b> — no 21-day notice needed (still minimum 3 days). Taken from the PL balance; write the emergency in Reason.</span>
       </label>
       ${H.textarea('hrla-reason', 'Reason', '', { rows: 3 })}
       <div id="hrla-bal" style="grid-column:1/-1;"></div>

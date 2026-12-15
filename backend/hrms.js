@@ -2843,12 +2843,12 @@ function mountHrms(app, ctx) {
            3. A PL of more than 4 days cannot follow another PL of more than
               4 days: when the applicant's previous leave was such a PL, this
               one has to be shorter or another type.
-           Rules 2 and 3 apply to long PL only (23 Oct 2026) — a PL of up to
-           4 days needs no notice and may follow a PL. */
+           Rule 3 applies to long PL only (23 Oct 2026); rule 2 covers every
+           PL since 15 Dec 2026 (see below). */
         let warning = null;
         const dmy = (iso) => String(iso || '').split('-').reverse().join('-');
         const onBehalf = isAdminUser(user) && !!employeeId && (await selfEmployee(user))?.id !== employeeId;
-        const PL_LONG = 4;   // days — rules 2 and 3 apply above this
+        const PL_LONG = 4;   // days — rule 3 applies above this
         const longPl = code === 'PL' && days > PL_LONG;
         /* An emergency PL (26 Oct 2026, "PL mai emg leave ka bhi option") is
            taken from the PL balance like any other, but nobody can give three
@@ -2860,11 +2860,20 @@ function mountHrms(app, ctx) {
           if (!why) return res.status(400).json({ error: 'An emergency PL needs a reason — say what the emergency is.' });
           b.reason = '[Emergency] ' + why;
         }
-        if (longPl && !onBehalf && !emergencyPl) {
+        /* 15 Dec 2026: every PL is at least 3 days, and every PL (not only
+           the long ones) is applied for 21 days ahead. Emergency PL still
+           skips the notice; HR recording on somebody's behalf skips both. */
+        const PL_MIN = 3;
+        if (code === 'PL' && !onBehalf && days < PL_MIN) {
+          return res.status(400).json({
+            error: `Privilege Leave must be for at least ${PL_MIN} days — this request is ${days} day${days === 1 ? '' : 's'}. For a shorter leave use CL or another type.`,
+          });
+        }
+        if (code === 'PL' && !onBehalf && !emergencyPl) {
           const today = isoDate(new Date());
           if (from < addDays(today, 21)) {
             return res.status(400).json({
-              error: `Privilege Leave of more than ${PL_LONG} days must be applied for at least 3 weeks in advance — the earliest start date for it today is ${dmy(addDays(today, 21))}. A PL of up to ${PL_LONG} days needs no notice.`,
+              error: `Privilege Leave must be applied for at least 21 days in advance — the earliest start date for it today is ${dmy(addDays(today, 21))}.`,
             });
           }
         }
