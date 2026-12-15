@@ -640,9 +640,8 @@ window.Pages['hr-leave'] = (() => {
           })(),
         };
         if (admin && !payload.employeeId) { H.toast('Pick an employee', 'error'); throw new Error('validation'); }
-        // An employee's own PL is blocked here as well as on the server. HR
-        // recording one for somebody else is left to the server, which allows it.
-        if (!admin && payload.leave_type === 'PL') {
+        // Blocked here as well as on the server, for everyone — HR included.
+        if (payload.leave_type === 'PL') {
           const err = plRuleError(payload.from_date, requestedDaysFor(payload));
           if (err) { H.toast(err, 'error'); throw new Error('validation'); }
         }

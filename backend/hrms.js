@@ -2866,28 +2866,26 @@ function mountHrms(app, ctx) {
               pass on their own. EL (no quota — it is for emergencies) and LWP
               sit outside this.
            2. PL notice and minimum length — see the 15 Dec 2026 block below.
-              HR raising one on somebody's behalf is recording it, often
-              after the fact, so that is exempt.
            3. A PL of more than 4 days cannot follow another PL of more than
               4 days: when the applicant's previous leave was such a PL, this
               one has to be shorter or another type.
            Rule 3 applies to long PL only (23 Oct 2026). */
         let warning = null;
         const dmy = (iso) => String(iso || '').split('-').reverse().join('-');
-        const onBehalf = isAdminUser(user) && !!employeeId && (await selfEmployee(user))?.id !== employeeId;
         const PL_LONG = 4;   // days — rule 3 applies above this
         const longPl = code === 'PL' && days > PL_LONG;
         /* 15 Dec 2026: every PL is at least 3 days and applied at least 14
            days before it starts. The emergency-PL exception is gone ("PL mai
-           koi EL nhi hoti") — EL is its own leave type. HR recording leave on
-           somebody's behalf skips both. */
+           koi EL nhi hoti") — EL is its own leave type. No exceptions: HR
+           applying on somebody's behalf is held to the same rules (15 Dec,
+           "Apply kr pa rhe hai abhi bhi"). */
         const PL_MIN = 3, PL_NOTICE = 14;
-        if (code === 'PL' && !onBehalf && days < PL_MIN) {
+        if (code === 'PL' && days < PL_MIN) {
           return res.status(400).json({
             error: `Privilege Leave must be for at least ${PL_MIN} days — this request is ${days} day${days === 1 ? '' : 's'}. For a shorter leave use CL or another type.`,
           });
         }
-        if (code === 'PL' && !onBehalf) {
+        if (code === 'PL') {
           const today = isoDate(new Date());
           if (from < addDays(today, PL_NOTICE)) {
             return res.status(400).json({
