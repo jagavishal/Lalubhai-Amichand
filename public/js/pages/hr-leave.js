@@ -441,6 +441,18 @@ window.Pages['hr-leave'] = (() => {
     return row;
   }
 
+  /* Leave types for the Apply form. Unpaid leave (LWP) is always offered —
+     even if the types table on a database lacks the row — and is labelled in
+     plain words, since "Leave Without Pay" was being missed (15 Dec 2026). */
+  function applyTypeOptions() {
+    const list = _types.slice();
+    if (!list.some((t) => String(t.code).toUpperCase() === 'LWP')) list.push({ code: 'LWP', name: 'Leave Without Pay' });
+    return list.map((t) => ({
+      value: t.code,
+      label: String(t.code).toUpperCase() === 'LWP' ? 'LWP — Unpaid Leave (Leave Without Pay)' : `${t.code} — ${t.name}`,
+    }));
+  }
+
   function openApply(onDone) {
     const admin = H.isAdmin();
     const emps = (_masters.employees || []).filter((e) => e.status === 'Active')
@@ -449,7 +461,7 @@ window.Pages['hr-leave'] = (() => {
     // the session, so the picker is only shown to HR applying on someone's behalf.
     const body = H.grid(`
       ${admin ? H.select('hrla-emp', 'Employee', '', emps, { placeholder: 'Select employee…', required: true, span: 2 }) : ''}
-      ${H.select('hrla-type', 'Leave Type', 'CL', _types.map((t) => ({ value: t.code, label: `${t.code} — ${t.name}` })), { required: true })}
+      ${H.select('hrla-type', 'Leave Type', 'CL', applyTypeOptions(), { required: true })}
       ${H.select('hrla-half', 'Duration', 'full',
         [{ value: 'full', label: 'Full day(s)' }, { value: 'first', label: 'Half day — first half' }, { value: 'second', label: 'Half day — second half' }])}
       ${H.field('hrla-from', 'From', H.todayISO(), { type: 'date', required: true })}
@@ -470,6 +482,10 @@ window.Pages['hr-leave'] = (() => {
         <input type="checkbox" id="hrla-emg" style="margin-top:2px;">
         <span><b>Emergency PL</b> — no 21-day notice needed (still minimum 3 days). Taken from the PL balance; write the emergency in Reason.</span>
       </label>
+      <div id="hrla-lwp-note" style="grid-column:1/-1;display:none;font-size:12.5px;color:#0f172a;
+           background:#f1f5f9;border:1px solid #cbd5e1;border-radius:9px;padding:9px 11px;">
+        <b>Unpaid Leave</b> — no balance needed; salary is cut for these days.
+      </div>
       ${H.textarea('hrla-reason', 'Reason', '', { rows: 3 })}
       <div id="hrla-bal" style="grid-column:1/-1;"></div>
     `);
@@ -571,6 +587,8 @@ window.Pages['hr-leave'] = (() => {
             emgWrap.style.display = type.value === 'PL' ? 'flex' : 'none';
             if (type.value !== 'PL') document.getElementById('hrla-emg').checked = false;
           }
+          const lwpNote = document.getElementById('hrla-lwp-note');
+          if (lwpNote) lwpNote.style.display = type.value === 'LWP' ? 'block' : 'none';
           paintBalances();
         };
         [half, from, to, type, empSel].forEach((x) => x && x.addEventListener('change', sync));
