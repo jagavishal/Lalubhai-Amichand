@@ -23,7 +23,11 @@ window.Pages['hr-leave'] = (() => {
   let _typeFilter = 'All', _fromFilter = '', _toFilter = '', _searchFilter = '';
   function filteredLeaves() {
     const q = _searchFilter.trim().toLowerCase();
+    // Requests holds active employees only; the Inactive Employees tab holds
+    // the rest (login off on the Users page or employee record not Active).
+    const wantInactive = _tab === 'inactive';
     return _leaves.filter((l) => {
+      if (!!l.employee_inactive !== wantInactive) return false;
       if (_typeFilter !== 'All' && (l.leave_type || '') !== _typeFilter) return false;
       const from = String(l.from_date || '').slice(0, 10), to = String(l.to_date || l.from_date || '').slice(0, 10);
       if (_fromFilter && to < _fromFilter) return false;
@@ -63,9 +67,12 @@ window.Pages['hr-leave'] = (() => {
     const el = document.getElementById('main-content');
     if (!el) return;
     const admin = H.isAdmin();
-    const pending = _leaves.filter((l) => /pending/i.test(l.status)).length;
+    const activeLeaves = _leaves.filter((l) => !l.employee_inactive);
+    const inactiveCount = _leaves.length - activeLeaves.length;
+    const pending = activeLeaves.filter((l) => /pending/i.test(l.status)).length;
 
-    const TABS = [{ key: 'requests', label: 'Requests', count: _leaves.length }];
+    const TABS = [{ key: 'requests', label: 'Requests', count: activeLeaves.length }];
+    if (admin || inactiveCount) TABS.push({ key: 'inactive', label: 'Inactive Employees', count: inactiveCount });
     if (admin) TABS.push({ key: 'balances', label: 'Balances' });
     TABS.push({ key: 'holidays', label: 'Holiday Calendar', count: _holidays.length });
     if (admin) TABS.push({ key: 'types', label: 'Leave Types', count: _types.length });
@@ -109,7 +116,7 @@ window.Pages['hr-leave'] = (() => {
   }
 
   function body(admin) {
-    if (_tab === 'requests') return requestsView(admin);
+    if (_tab === 'requests' || _tab === 'inactive') return requestsView(admin);
     if (_tab === 'balances') return balancesView();
     if (_tab === 'holidays') return holidaysView(admin);
     return typesView();
@@ -207,7 +214,9 @@ window.Pages['hr-leave'] = (() => {
     const shownRows = rows.map((r) => (admin ? r : r.slice(1, 7)));
 
     return `
-      ${myBalanceStrip()}
+      ${_tab === 'inactive' ? `<div style="font-size:12px;color:#64748b;margin-bottom:11px;">
+        Leave of employees who are inactive — login switched off on the Users page, or employee record not Active.
+        They are kept here, out of Requests.</div>` : myBalanceStrip()}
       <div class="hrl-filt" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
            display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:11px;align-items:end;">
         ${admin ? H.field('hrl-f-search', 'Employee', _searchFilter, { placeholder: 'Name or code' }) : ''}
@@ -219,8 +228,9 @@ window.Pages['hr-leave'] = (() => {
         <div><button id="hrl-export" class="btn-secondary btn-sm" style="width:100%;">Export CSV</button></div>
       </div>
       ${H.table(shownCols, shownRows,
-        { empty: admin ? 'No leave requests for these filters' : 'You have not applied for any leave in this period', cards: true,
-          page: { key: 'hr-leave-requests', sig: [_searchFilter, _typeFilter, _statusFilter, _year, _fromFilter, _toFilter], onPage: render } })}`;
+        { empty: _tab === 'inactive' ? 'No leave of inactive employees for these filters'
+            : (admin ? 'No leave requests for these filters' : 'You have not applied for any leave in this period'), cards: true,
+          page: { key: _tab === 'inactive' ? 'hr-leave-inactive' : 'hr-leave-requests', sig: [_searchFilter, _typeFilter, _statusFilter, _year, _fromFilter, _toFilter], onPage: render } })}`;
   }
 
 
@@ -812,7 +822,7 @@ window.Pages['hr-leave'] = (() => {
   }
 
   function exportRequests() {
-    H.downloadCsv(`Leave Requests ${_year}.csv`,
+    H.downloadCsv(`Leave ${_tab === 'inactive' ? 'Inactive Employees' : 'Requests'} ${_year}.csv`,
       ['Leave ID', 'Employee Code', 'Employee', 'Type', 'From', 'To', 'Days', 'Half Day', 'Reason', 'Status', 'Balance After'],
       filteredLeaves().map((l) => [l.id, l.employee_id || '', l.employee_name || l.user_name || '', l.leave_type || '',
         l.from_date || '', l.to_date || '', H.num(l.total_days), l.half_day || 'full',

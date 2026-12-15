@@ -2806,8 +2806,14 @@ function mountHrms(app, ctx) {
           where.push(`l.from_date BETWEEN $${a} AND $${b}`);
         }
         const rows = await q(
-          `SELECT l.*, e.name AS employee_name, e.department, e.branch, e.designation
+          /* employee_inactive (15 Dec 2026): the login is switched off on the
+             Users page, or the employee record is no longer Active. Leave
+             Management lists these on their own tab, out of Requests. */
+          `SELECT l.*, e.name AS employee_name, e.department, e.branch, e.designation,
+                  CASE WHEN u.active = 0 OR (e.id IS NOT NULL AND COALESCE(e.status, 'Active') <> 'Active')
+                       THEN 1 ELSE 0 END AS employee_inactive
              FROM leaves l LEFT JOIN hr_employees e ON e.id = l.employee_id
+             LEFT JOIN users u ON u.id = COALESCE(NULLIF(l.user_id, ''), e.user_id)
              ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
             ORDER BY l.created_at DESC LIMIT 500`,
           params,
@@ -2815,6 +2821,7 @@ function mountHrms(app, ctx) {
         res.json(rows.map((r) => ({
           ...r, from_date: isoDate(r.from_date), to_date: isoDate(r.to_date),
           employee_name: r.employee_name || r.user_name,
+          employee_inactive: Number(r.employee_inactive) === 1,
         })));
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
