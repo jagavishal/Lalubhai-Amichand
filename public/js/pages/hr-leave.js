@@ -606,11 +606,22 @@ window.Pages['hr-leave'] = (() => {
           }
           // PL rules, shown before submit: green when met, red when not.
           const plNote = document.getElementById('hrla-pl-note');
+          const plErr = type.value === 'PL' ? plRuleError(from.value, days) : '';
+          // A PL that breaks the rules cannot be submitted at all — the
+          // Submit button greys out until the dates or the type are fixed.
+          ['hrla-ok', 'hrla-ok-top'].forEach((bid) => {
+            const btn = document.getElementById(bid);
+            if (!btn) return;
+            btn.disabled = !!plErr;
+            btn.style.opacity = plErr ? '.45' : '';
+            btn.style.cursor = plErr ? 'not-allowed' : '';
+            btn.title = plErr || '';
+          });
           if (plNote) {
             const isPl = type.value === 'PL';
             plNote.style.display = isPl ? 'block' : 'none';
             if (isPl) {
-              const err = plRuleError(from.value, days);
+              const err = plErr;
               plNote.style.background = err ? '#fef2f2' : '#f0fdf4';
               plNote.style.border = `1px solid ${err ? '#fecaca' : '#bbf7d0'}`;
               plNote.style.color = err ? '#b91c1c' : '#166534';
