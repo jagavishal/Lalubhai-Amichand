@@ -215,11 +215,13 @@ window.Pages['mis-finance'] = (() => {
     const inputs = `<details class="mf-ci" ${k.saved ? '' : 'open'} style="margin:12px 16px;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#f8fafc;">
       <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--color-primary);">Salary &amp; Legal Fees for this period ${k.saved ? '(saved)' : '(not saved yet — prefilled from the Salary tab)'}</summary>
       <div style="font-size:11.5px;color:#64748b;margin:6px 0 10px;">Head Office expenses (${esc(k.ho || 'no Other division')}): <b>₹ ${H.inr0(Math.round(k.hoExpenses || 0))}</b> — what is not salary or legal fees is <b>Unallocated Expenses</b> (₹ ${H.inr0(Math.round(k.unallocExpenses || 0))}), shared by Gross Profit.
-        Salary tab for these months: Not allocated ₹ ${H.inr0(Math.round(sh.unallocated || 0))} · Management ₹ ${H.inr0(Math.round(sh.management || 0))}${Object.entries(sh.byCategory || {}).map(([c, v]) => ` · ${esc(c)} ₹ ${H.inr0(Math.round(v))}`).join('')}.</div>
+        ${sh.basis ? `<br>Salary tab: <b>${monName(sh.basis)}</b> salary × <b>${sh.months} month${sh.months > 1 ? 's' : ''}</b> — ${Object.entries(sh.byCategory || {}).map(([c, v]) => `${esc(c)} ₹ ${H.inr0(Math.round(v))}`).join(' · ')} a month.
+          Category named like a division → Allocated; Management → its <b>Sub Division</b>${sh.mgmtNoDiv ? ` (<span style="color:#b45309;">₹ ${H.inr0(Math.round(sh.mgmtNoDiv))} has no Sub Division — counted in Unallocated</span>)` : ''}; the rest → Unallocated.` : '<br><span style="color:#b45309;">No salary sheet uploaded up to this month — upload one on the Salary tab to fill these automatically.</span>'}</div>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px;"><b style="font-size:12px;width:100%;">Allocated Salary (by division)</b>${ops.map((d) => box('alloc:' + d, d, inp.alloc?.[d])).join('')}</div>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px;"><b style="font-size:12px;width:100%;">Management Salary (by division)</b>${ops.map((d) => box('mgmt:' + d, d, inp.mgmt?.[d])).join('')}</div>
       <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">${box('unallocSalary', 'Unallocated Salary (total)', inp.unallocSalary, 'shared by Gross Profit')}${box('legal', 'Legal Fees (total)', inp.legal, 'shared by Gross Profit')}
-        <button class="btn-primary btn-sm" id="mf-ci-save" style="margin-left:auto;">Save &amp; Recalculate</button></div>
+        ${sh.basis ? '<button class="btn-secondary btn-sm" id="mf-ci-auto" style="margin-left:auto;" title="Put the Salary tab\'s figures in the salary boxes; Legal Fees stay as typed">↻ Fill from Salary tab</button>' : ''}
+        <button class="btn-primary btn-sm" id="mf-ci-save" style="${sh.basis ? '' : 'margin-left:auto;'}">Save &amp; Recalculate</button></div>
     </details>`;
     // Three tabs of their own (27 Nov 2026): Profitability · Cashflow · Ratio.
     const seg = `<div style="display:flex;gap:6px;margin:12px 16px 0;">${[['F', 'Profitability'], ['C', 'Cashflow'], ['R', 'Ratio']].map(([key, l]) =>
@@ -689,7 +691,7 @@ window.Pages['mis-finance'] = (() => {
       <button class="btn-primary btn-sm" id="sal-up" style="margin-left:auto;">+ Upload Salary Sheet</button>
       ${months.length ? '<button class="btn-secondary btn-sm" id="sal-xlsx">Download Excel</button>' : ''}</div>`;
     if (!months.length) {
-      return top + `<div class="mf-note"><b>No salary sheet uploaded yet.</b> Upload the month's salary sheet as it is (Months · Employee Name · Category · BASIC · H.R.A. … · TOTAL).
+      return top + `<div class="mf-note"><b>No salary sheet uploaded yet.</b> Upload the month's salary sheet as it is (Months · Employee Name · Category · Sub Division · BASIC · H.R.A. … · TOTAL).
         The salary is added up by <b>Category</b> — Management, Export … — and a blank category shows as “Not allocated”.</div>`;
     }
     if (!months.includes(_salFrom)) _salFrom = months[0];
@@ -715,22 +717,26 @@ window.Pages['mis-finance'] = (() => {
     const people = new Map();
     for (const r of rows) {
       const k = r.name.toLowerCase();
-      const x = people.get(k) || { name: r.name, category: r.category, total: 0, months: 0 };
-      x.total += r.total; if (r.total) x.months += 1; x.category = r.category || x.category;
+      const x = people.get(k) || { name: r.name, category: r.category, sub: r.sub_division || '', total: 0, months: 0 };
+      x.total += r.total; if (r.total) x.months += 1; x.category = r.category || x.category; x.sub = r.sub_division || x.sub;
       people.set(k, x);
     }
     const plist = [...people.values()].sort((a, b) => (a.category === b.category ? b.total - a.total : a.category === '' ? 1 : b.category === '' ? -1 : a.category.localeCompare(b.category)));
     // Category and salary are editable here (27 Nov 2026) — a change applies
     // to this employee's months in the range picked above.
     const ed = 'padding:4px 6px;border:1px solid #e2e8f0;border-radius:6px;font-size:12.5px;';
+    // Sub Division (16 Dec 2026): the division a Management salary goes to in the Conso.
+    const subs = [...new Set([...(D?.divisions || []).filter((d) => !/^other/i.test(d)), ...SAL.map((r) => r.sub_division).filter(Boolean)])];
     const emp = `<datalist id="sal-cats">${cats.filter(Boolean).map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
-      <table class="mf-tbl"><thead><tr><th>Employee</th><th style="text-align:left;">Category</th><th>Months</th><th>Total</th><th>Per month</th></tr></thead><tbody>
-      ${plist.map((p) => { const pm = p.months ? Math.round(p.total / p.months) : 0; return `<tr data-salrow="${esc(p.name)}" data-cat0="${esc(p.category)}" data-pm0="${pm}"><td>${esc(p.name)}</td>
+      <datalist id="sal-subs">${subs.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+      <table class="mf-tbl"><thead><tr><th>Employee</th><th style="text-align:left;">Category</th><th style="text-align:left;">Sub Division</th><th>Months</th><th>Total</th><th>Per month</th></tr></thead><tbody>
+      ${plist.map((p) => { const pm = p.months ? Math.round(p.total / p.months) : 0; const mg = /^management$/i.test(p.category); return `<tr data-salrow="${esc(p.name)}" data-cat0="${esc(p.category)}" data-sub0="${esc(p.sub)}" data-pm0="${pm}"><td>${esc(p.name)}</td>
         <td style="text-align:left;"><input class="sal-cat" list="sal-cats" value="${esc(p.category)}" placeholder="Not allocated" style="${ed}width:170px;color:${p.category ? '#334155' : '#b45309'};" /></td>
+        <td style="text-align:left;"><input class="sal-sub" list="sal-subs" value="${esc(p.sub)}" placeholder="${mg ? 'needed for Management' : '—'}" style="${ed}width:150px;${mg && !p.sub ? 'border-color:#f59e0b;' : ''}" /></td>
         <td>${p.months}</td><td>${H.inr0(Math.round(p.total))}</td>
         <td><input class="sal-pm" inputmode="decimal" value="${pm}" style="${ed}width:110px;text-align:right;" /></td></tr>`; }).join('')}
       </tbody></table>`;
-    const salSave = `<div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;margin:10px 0 0;"><span id="sal-dirty" style="font-size:12px;color:#64748b;">Edit a category or the salary per month — it applies to ${monName(_salFrom)}${_salFrom !== _salTo ? ' – ' + monName(_salTo) : ''}.</span><button class="btn-primary btn-sm" id="sal-save">Save Changes</button></div>`;
+    const salSave = `<div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;margin:10px 0 0;"><span id="sal-dirty" style="font-size:12px;color:#64748b;">Edit a category, sub division or the salary per month — it applies to ${monName(_salFrom)}${_salFrom !== _salTo ? ' – ' + monName(_salTo) : ''}.</span><button class="btn-primary btn-sm" id="sal-save">Save Changes</button></div>`;
     const upl = months.map((m) => { const r = SAL.find((x) => x.month === m); return `<span style="display:inline-flex;gap:6px;align-items:center;border:1px solid #e2e8f0;border-radius:8px;padding:4px 8px;font-size:12px;background:#fff;">
       <b>${monName(m)}</b> <span style="color:#94a3b8;">${esc(r.file_name || '')}${r.uploaded_by ? ' · ' + esc(r.uploaded_by) : ''}</span>
       <button class="btn-secondary btn-sm" data-saldel="${m}" style="padding:1px 7px;font-size:11px;color:#dc2626;">✕</button></span>`; }).join(' ');
@@ -769,7 +775,8 @@ window.Pages['mis-finance'] = (() => {
             const p = await H.post('/api/mis-finance/salary/preview', { sheet });
             if (p.months[0] && !H.val('sal-month')) document.getElementById('sal-month').value = p.months[0];
             box.innerHTML = `<div class="mf-note"><b>${p.count}</b> employees · total <b>₹ ${H.inr0(Math.round(p.total))}</b>${p.months.length > 1 ? ` · <span style="color:#b45309;">the sheet has ${p.months.length} months — it is saved as the month above</span>` : ''}<br>
-              ${Object.entries(p.byCategory).map(([c, v]) => `${esc(catName(c))}: <b>₹ ${H.inr0(Math.round(v))}</b>`).join(' · ')}</div>`;
+              ${Object.entries(p.byCategory).map(([c, v]) => `${esc(catName(c))}: <b>₹ ${H.inr0(Math.round(v))}</b>`).join(' · ')}<br>
+              ${p.subDivisions ? `Sub Division given for <b>${p.subDivisions}</b> employees.` : '<span style="color:#b45309;">No “Sub Division” column — Management salary can\'t be split by division until it is filled on the Salary tab.</span>'}</div>`;
           } catch (err) { sheet = null; box.innerHTML = `<div class="mf-warn">${esc(err.message)}</div>`; }
         });
       },
@@ -958,12 +965,13 @@ window.Pages['mis-finance'] = (() => {
     document.querySelectorAll('[data-stkapply]').forEach((b) => b.addEventListener('click', () => stkApply(b, [Number(b.getAttribute('data-stkapply'))])));
     $('sal-save')?.addEventListener('click', async (e) => {
       const changes = [...document.querySelectorAll('[data-salrow]')].map((tr) => {
-        const cat = tr.querySelector('.sal-cat').value.trim(), pm = tr.querySelector('.sal-pm').value.trim();
+        const cat = tr.querySelector('.sal-cat').value.trim(), pm = tr.querySelector('.sal-pm').value.trim(), sub = tr.querySelector('.sal-sub').value.trim();
         const body = { name: tr.getAttribute('data-salrow'), from: _salFrom, to: _salTo };
         if (cat !== tr.getAttribute('data-cat0')) body.category = cat;
+        if (sub !== tr.getAttribute('data-sub0')) body.sub_division = sub;
         if (pm !== '' && Number(pm.replace(/[,\s]/g, '')) !== Number(tr.getAttribute('data-pm0'))) body.per_month = pm;
         return body;
-      }).filter((b) => 'category' in b || 'per_month' in b);
+      }).filter((b) => 'category' in b || 'per_month' in b || 'sub_division' in b);
       if (!changes.length) { H.toast('Nothing changed'); return; }
       e.target.disabled = true;
       try { for (const c of changes) await H.patch('/api/mis-finance/salary/employee', c); H.toast(`Saved — ${changes.length} employee${changes.length > 1 ? 's' : ''} updated`); SAL = null; await render(); }
@@ -988,6 +996,15 @@ window.Pages['mis-finance'] = (() => {
       e.target.disabled = true;
       try { const r = await H.post('/api/mis-finance/annex', { division: _annDiv, months: Object.values(by) }); H.toast(`Saved — ${r.saved} months`); ANN = null; await render(); }
       catch (err) { e.target.disabled = false; H.fail(err); }
+    });
+    $('mf-ci-auto')?.addEventListener('click', () => {
+      const sh = R?.conso?.salaryHint || {};
+      document.querySelectorAll('[data-ci]').forEach((i) => {
+        const [k, d] = i.getAttribute('data-ci').split(/:(.+)/);
+        if (k === 'alloc' || k === 'mgmt') i.value = Math.round(sh[k]?.[d] || 0) || '';
+        else if (k === 'unallocSalary') i.value = Math.round(sh.unallocated || 0) || '';
+      });
+      H.toast('Filled from the Salary tab — check, then Save & Recalculate');
     });
     $('mf-ci-save')?.addEventListener('click', async (e) => {
       const body = { from: R.from, to: R.to, alloc: {}, mgmt: {}, unallocSalary: '', legal: '' };

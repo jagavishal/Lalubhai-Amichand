@@ -95,9 +95,25 @@ const MF_SCHEMA = [
      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
      KEY idx_mis_salary_month (month)
    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  // The sheet's "Sub Division" (Jayesh, 16 Dec 2026): which division a
+  // Management salary is charged to in the Conso.
+  `ALTER TABLE mis_salary ADD COLUMN IF NOT EXISTS sub_division VARCHAR(64) NOT NULL DEFAULT ''`,
 ];
 
 const CFG = { divisions: 'misfin_divisions', map: 'misfin_map', heads: 'misfin_heads', conso: 'misfin_conso' };
+
+// Salary category: "Not allocated" typed in the sheet is the same as blank
+// (16 Dec 2026 — it showed as a second "Not allocated" row).
+const salCat = (c) => { const x = String(c || '').trim(); return /^(not\s*allocated|un-?allocated|n\/?a|-)$/i.test(x) ? '' : x; };
+// The salary sheet's Sub Division names its own way: "Wire Rod" is Export
+// for now (Jayesh, 16 Dec 2026), "Retail" is the first Retail division.
+const SUB_DIVISION_ALIAS = { 'wire rod': 'export', wirerod: 'export' };
+function divisionOf(name, divs) {
+  let n = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!n) return null;
+  n = SUB_DIVISION_ALIAS[n] || n;
+  return divs.find((d) => d.toLowerCase() === n) || divs.find((d) => d.toLowerCase().startsWith(n)) || null;
+}
 // The four divisions the books are kept in (Saloni, Nov 2026) — renamable on the Divisions tab.
 const DEFAULT_DIVISIONS = ['Other', 'Export', 'Trading', 'Retail'];
 
@@ -1362,15 +1378,8 @@ function mountMisFinance(app, ctx) {
     // what the Salary tab holds for these months.
     const inputsAll = (await readCfg(CFG.conso)) || {};
     const saved = inputsAll[`${from}|${to}`] || null;
-    const salaryHint = await salaryFor(from, to);
-    const inputs = saved || { alloc: {}, mgmt: {}, unallocSalary: salaryHint.unallocated || '', legal: '' };
-    if (!saved) {
-      // The Salary tab's categories that are division names ("Export") are that division's allocated salary.
-      for (const [cat, amt] of Object.entries(salaryHint.byCategory)) {
-        const d = divs.find((x) => x.toLowerCase() === cat.toLowerCase());
-        if (d) inputs.alloc[d] = amt;
-      }
-    }
+    const salaryHint = await salaryFor(from, to, divs);
+    const inputs = saved || { alloc: { ...salaryHint.alloc }, mgmt: { ...salaryHint.mgmt }, unallocSalary: salaryHint.basis ? salaryHint.unallocated : '', legal: '' };
     const live = cols.filter((c) => !c.missing).map((c) => ({ division: c.division, t: c.t, ...columns.find((x) => x.division === c.division) }));
     const conso = consoOf(live, inputs, daysBetween(from, to));
     conso.inputs = inputs; conso.saved = !!saved; conso.salaryHint = salaryHint;
@@ -1469,19 +1478,40 @@ function mountMisFinance(app, ctx) {
     return { ok: true };
   }));
 
-  /* Salary tab totals for the months a period covers: by category, and the
-     uncategorised ("Not allocated") total. */
-  async function salaryFor(from, to) {
-    const rows = await q('SELECT category, SUM(total) AS t FROM mis_salary WHERE month >= $1 AND month <= $2 GROUP BY category', [from.slice(0, 7), to.slice(0, 7)]).catch(() => []);
-    const byCategory = {};
-    let unallocated = 0, management = 0;
+  /* The Conso's salary lines from the Salary tab (Jayesh, 16 Dec 2026:
+     "salary calculation auto chahiye"). The newest salary month up to the
+     period's end, times the months in the period — Nov'26 × 8 for
+     Apr–Nov — so a month not uploaded does not matter.
+     - Category named like a division (Export) → that division's Allocated Salary.
+     - Management → Management Salary of its Sub Division's division.
+     - Blank / "Not allocated", any other category, and Management with no
+       division → Unallocated Salary. */
+  async function salaryFor(from, to, divs) {
+    const toM = to.slice(0, 7), fromM = from.slice(0, 7);
+    const [fy, fm] = fromM.split('-').map(Number), [ty, tm] = toM.split('-').map(Number);
+    const months = Math.max(1, (ty - fy) * 12 + tm - fm + 1);
+    const out = { basis: null, months, alloc: {}, mgmt: {}, unallocated: 0, mgmtNoDiv: 0, management: 0, byCategory: {} };
+    const m = await q('SELECT MAX(month) AS m FROM mis_salary WHERE month <= $1', [toM]).catch(() => []);
+    const basis = m[0] && m[0].m;
+    if (!basis) return out;
+    out.basis = basis;
+    const rows = await q('SELECT category, sub_division, total FROM mis_salary WHERE month = $1', [basis]).catch(() => []);
+    const ops = divs.filter((d) => !/^other/i.test(d));
+    const add = (o, k, t) => { o[k] = round2((o[k] || 0) + t); };
     for (const r of rows) {
-      const t = round2(Number(r.t) || 0);
-      if (!r.category) unallocated += t;
-      else if (/management/i.test(r.category)) management += t;
-      else byCategory[r.category] = t;
+      const t = (Number(r.total) || 0) * months;
+      const cat = salCat(r.category);
+      add(out.byCategory, cat || 'Not allocated', (Number(r.total) || 0));
+      if (/^management$/i.test(cat)) {
+        out.management = round2(out.management + t);
+        const d = divisionOf(r.sub_division, ops);
+        if (d) add(out.mgmt, d, t); else { out.mgmtNoDiv = round2(out.mgmtNoDiv + t); out.unallocated = round2(out.unallocated + t); }
+        continue;
+      }
+      const d = cat ? divisionOf(cat, ops) : null;
+      if (d) add(out.alloc, d, t); else out.unallocated = round2(out.unallocated + t);
     }
-    return { byCategory, unallocated: round2(unallocated), management: round2(management) };
+    return out;
   }
 
   // The Conso's typed figures for one period.
@@ -1740,8 +1770,8 @@ function mountMisFinance(app, ctx) {
     if (hr < 0) bad('Could not find the “Employee Name” column — upload the salary sheet as it is');
     const head = rows[hr].map(txt);
     const col = (re) => head.findIndex((h) => re.test(h));
-    const cName = col(/employee\s*name|^name$/i), cCat = col(/^category$/i), cMonth = col(/^months?$/i), cTotal = col(/^total$/i);
-    const parts = head.map((h, i) => ({ h, i })).filter((x) => x.h && ![cName, cCat, cMonth, cTotal].includes(x.i) && !/^(sr|emp\s*id|s\.?\s*no)/i.test(x.h));
+    const cName = col(/employee\s*name|^name$/i), cCat = col(/^category$/i), cMonth = col(/^months?$/i), cTotal = col(/^total$/i), cSub = col(/^sub[\s-]*div/i);
+    const parts = head.map((h, i) => ({ h, i })).filter((x) => x.h && ![cName, cCat, cMonth, cTotal, cSub].includes(x.i) && !/^(sr|emp\s*id|s\.?\s*no)/i.test(x.h));
     const money = (v) => { const n = Number(String(v ?? '').replace(/[,₹\s]/g, '').replace(/^-$/, '')); return Number.isFinite(n) ? n : 0; };
     const out = [];
     for (let i = hr + 1; i < rows.length; i++) {
@@ -1752,7 +1782,7 @@ function mountMisFinance(app, ctx) {
       for (const x of parts) { const n = money(r[x.i]); if (n) p[x.h] = n; }
       const earnings = Object.entries(p).filter(([h]) => !DEDUCTIONS.test(h)).reduce((a, [, n]) => a + n, 0);
       const total = cTotal >= 0 && txt(r[cTotal]) !== '' ? money(r[cTotal]) : earnings;
-      out.push({ name: name.slice(0, 255), category: cCat >= 0 ? txt(r[cCat]).slice(0, 64) : '', month: cMonth >= 0 ? monthOf(r[cMonth]) : null, parts: p, total: round2(total) });
+      out.push({ name: name.slice(0, 255), category: cCat >= 0 ? salCat(r[cCat]).slice(0, 64) : '', sub_division: cSub >= 0 ? txt(r[cSub]).slice(0, 64) : '', month: cMonth >= 0 ? monthOf(r[cMonth]) : null, parts: p, total: round2(total) });
     }
     if (!out.length) bad('No employee rows found under “Employee Name”');
     return { rows: out, heads: parts.map((x) => x.h) };
@@ -1762,6 +1792,7 @@ function mountMisFinance(app, ctx) {
     const s = parseSalary(req.body?.sheet);
     const months = [...new Set(s.rows.map((r) => r.month).filter(Boolean))];
     return { months, count: s.rows.length, total: round2(s.rows.reduce((a, r) => a + r.total, 0)), heads: s.heads,
+      subDivisions: s.rows.filter((r) => r.sub_division).length,
       byCategory: s.rows.reduce((a, r) => { const k = r.category || ''; a[k] = round2((a[k] || 0) + r.total); return a; }, {}) };
   }));
 
@@ -1774,15 +1805,15 @@ function mountMisFinance(app, ctx) {
     await q('DELETE FROM mis_salary WHERE month = $1', [month]);
     let seq = 0;
     for (const r of s.rows) {
-      await q('INSERT INTO mis_salary (month, seq, name, category, parts_json, total, file_name, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-        [month, seq++, r.name, r.category, JSON.stringify(r.parts), r.total, fileName, by]);
+      await q('INSERT INTO mis_salary (month, seq, name, category, sub_division, parts_json, total, file_name, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [month, seq++, r.name, r.category, r.sub_division, JSON.stringify(r.parts), r.total, fileName, by]);
     }
     return { ok: true, month, count: s.rows.length };
   }));
 
   app.get('/api/mis-finance/salary', requireAuth, route(async () => {
-    const rows = await q('SELECT month, seq, name, category, parts_json, total, file_name, uploaded_by, created_at FROM mis_salary ORDER BY month, seq');
-    return { rows: rows.map((r) => ({ month: r.month, name: r.name, category: r.category || '', parts: JSON.parse(r.parts_json || '{}'), total: Number(r.total),
+    const rows = await q('SELECT month, seq, name, category, sub_division, parts_json, total, file_name, uploaded_by, created_at FROM mis_salary ORDER BY month, seq');
+    return { rows: rows.map((r) => ({ month: r.month, name: r.name, category: salCat(r.category), sub_division: r.sub_division || '', parts: JSON.parse(r.parts_json || '{}'), total: Number(r.total),
       file_name: r.file_name || '', uploaded_by: r.uploaded_by || '', at: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at })) };
   }));
 
@@ -1794,7 +1825,8 @@ function mountMisFinance(app, ctx) {
     if (!name) bad('Which employee?');
     if (!/^\d{4}-\d{2}$/.test(b.from || '') || !/^\d{4}-\d{2}$/.test(b.to || '')) bad('Choose the months');
     const sets = [], vals = [];
-    if (b.category !== undefined) { sets.push('category'); vals.push(String(b.category || '').trim().slice(0, 64)); }
+    if (b.category !== undefined) { sets.push('category'); vals.push(salCat(b.category).slice(0, 64)); }
+    if (b.sub_division !== undefined) { sets.push('sub_division'); vals.push(String(b.sub_division || '').trim().slice(0, 64)); }
     if (b.per_month !== undefined && b.per_month !== '') {
       const v = Number(String(b.per_month).replace(/[,₹\s]/g, ''));
       if (!Number.isFinite(v) || v < 0) bad('Salary must be a positive number');
