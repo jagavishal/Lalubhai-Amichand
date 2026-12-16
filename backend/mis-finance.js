@@ -1490,12 +1490,12 @@ function mountMisFinance(app, ctx) {
     const toM = to.slice(0, 7), fromM = from.slice(0, 7);
     const [fy, fm] = fromM.split('-').map(Number), [ty, tm] = toM.split('-').map(Number);
     const months = Math.max(1, (ty - fy) * 12 + tm - fm + 1);
-    const out = { basis: null, months, alloc: {}, mgmt: {}, unallocated: 0, mgmtNoDiv: 0, management: 0, byCategory: {} };
+    const out = { basis: null, months, alloc: {}, mgmt: {}, unallocated: 0, mgmtNoDiv: 0, mgmtNoDivNames: [], management: 0, byCategory: {} };
     const m = await q('SELECT MAX(month) AS m FROM mis_salary WHERE month <= $1', [toM]).catch(() => []);
     const basis = m[0] && m[0].m;
     if (!basis) return out;
     out.basis = basis;
-    const rows = await q('SELECT category, sub_division, total FROM mis_salary WHERE month = $1', [basis]).catch(() => []);
+    const rows = await q('SELECT name, category, sub_division, total FROM mis_salary WHERE month = $1', [basis]).catch(() => []);
     const ops = divs.filter((d) => !/^other/i.test(d));
     const add = (o, k, t) => { o[k] = round2((o[k] || 0) + t); };
     for (const r of rows) {
@@ -1505,7 +1505,7 @@ function mountMisFinance(app, ctx) {
       if (/^management$/i.test(cat)) {
         out.management = round2(out.management + t);
         const d = divisionOf(r.sub_division, ops);
-        if (d) add(out.mgmt, d, t); else { out.mgmtNoDiv = round2(out.mgmtNoDiv + t); out.unallocated = round2(out.unallocated + t); }
+        if (d) add(out.mgmt, d, t); else { out.mgmtNoDiv = round2(out.mgmtNoDiv + t); out.mgmtNoDivNames.push(r.name); out.unallocated = round2(out.unallocated + t); }
         continue;
       }
       const d = cat ? divisionOf(cat, ops) : null;
