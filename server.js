@@ -6525,6 +6525,29 @@ app.post('/api/management-leaves', requireAuth, requireFeature('scheduler', 'man
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });
 
+// Edit one — Archana moves dates when a Director's plan changes. Same checks as add.
+app.put('/api/management-leaves', requireAuth, requireFeature('scheduler', 'management_leave'), async (req, res) => {
+  try {
+    await ensureSchema();
+    if (!USE_DB) return res.status(503).json({ error: 'Needs the database' });
+    const id = String(req.query.id || '');
+    if (!id) return res.status(400).json({ error: 'id required' });
+    const b = req.body || {};
+    const name = String(b.name || '').trim().slice(0, 255);
+    const from = normDate(b.fromDate);
+    const to = normDate(b.toDate || b.fromDate);
+    if (!name || !from || !to) return res.status(400).json({ error: 'Name and dates are required' });
+    if (to < from) return res.status(400).json({ error: 'To date is before From date' });
+    const reason = String(b.reason || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (!reason) return res.status(400).json({ error: 'Pick a reason' });
+    const half = ['first', 'second'].includes(b.halfDay) && from === to ? b.halfDay : 'full';
+    await pool.query(
+      'UPDATE management_leaves SET name=$1, from_date=$2, to_date=$3, half_day=$4, note=$5, reason=$6 WHERE id=$7',
+      [name, from, to, half, String(b.note || '').trim().slice(0, 500), reason, id]);
+    return res.json({ success: true });
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+});
+
 app.delete('/api/management-leaves', requireAuth, requireFeature('scheduler', 'management_leave'), async (req, res) => {
   try {
     await ensureSchema();

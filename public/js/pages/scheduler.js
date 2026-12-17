@@ -470,7 +470,8 @@ window.Pages.scheduler = (() => {
         + (l.mgmt
           ? _row('note', esc(l.note || '')) + _row('user', l.createdByName ? `Added by ${esc(l.createdByName)}` : '')
           : _row('note', 'Approved leave — from HR → Leave Management.'));
-      if (l.mgmt && _hasFeature('management_leave')) actions += `<button type="button" class="btn-secondary sch-act" data-act="rm-mleave" data-id="${esc(l.id)}" style="color:var(--color-danger-text);">Remove</button>`;
+      if (l.mgmt && _hasFeature('management_leave')) actions += `<button type="button" class="btn-secondary sch-act" data-act="edit-mleave" data-ref="${esc(ref)}">Edit</button>`
+        + `<button type="button" class="btn-secondary sch-act" data-act="rm-mleave" data-id="${esc(l.id)}" style="color:var(--color-danger-text);">Remove</button>`;
     } else if (kind === 'birthday') {
       title = `🎂 ${item.name}'s birthday`;
       body = _row('note', 'From the Employee Master.');
@@ -794,6 +795,7 @@ window.Pages.scheduler = (() => {
         if (act.dataset.act === 'cancel') return _deleteMeeting(act.dataset.id);
         if (act.dataset.act === 'decline') return _declineMeeting(act.dataset.id);
         if (act.dataset.act === 'rm-mleave') return _deleteMgmtLeave(act.dataset.id);
+        if (act.dataset.act === 'edit-mleave') { const l = _entry(act.dataset.ref).item; if (l) return _openMgmtLeaveModal(l.fromDate, l); }
         if (act.dataset.act === 'copy') {
           const m = _entry(act.dataset.ref).item;
           if (m) Utils.showToast(await _copy(_inviteText(m)) ? 'Invite copied — paste it in WhatsApp or mail' : 'Could not copy', 'success');
@@ -1080,7 +1082,8 @@ window.Pages.scheduler = (() => {
   /* ── Management leave ─────────────────────────────────────────────────
      Directors don't apply for leave in HR, so Admin/HOD enter their days away
      here; everyone sees them on the calendar under Leaves. */
-  async function _openMgmtLeaveModal(dateStr) {
+  // `edit` = an existing management leave: the same form, filled in, saved with PUT.
+  async function _openMgmtLeaveModal(dateStr, edit) {
     document.getElementById('sch-ml-overlay')?.remove();
     const users = await _loadUsers();
     const inputStyle = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1.5px solid var(--border-base);border-radius:8px;font-size:13px;color:var(--text-primary);background:var(--surface);outline:none;';
@@ -1090,7 +1093,7 @@ window.Pages.scheduler = (() => {
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
         <div style="grid-column:1/-1;">
           <label style="${labelStyle}">Name <span style="color:var(--color-danger)">*</span></label>
-          <input id="sch-ml-name" list="sch-ml-names" autocomplete="off" style="${inputStyle}" placeholder="Type or pick a name" />
+          <input id="sch-ml-name" list="sch-ml-names" autocomplete="off" value="${esc(edit?.name || '')}" style="${inputStyle}" placeholder="Type or pick a name" />
           <datalist id="sch-ml-names">${names.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
         </div>
         <div>
@@ -1099,7 +1102,7 @@ window.Pages.scheduler = (() => {
         </div>
         <div>
           <label style="${labelStyle}">To <span style="color:var(--color-danger)">*</span></label>
-          <input id="sch-ml-to" type="date" value="${esc(dateStr)}" style="${inputStyle}" />
+          <input id="sch-ml-to" type="date" value="${esc(edit?.toDate || dateStr)}" style="${inputStyle}" />
         </div>
         <div style="grid-column:1/-1;">
           <label style="${labelStyle}">Reason <span style="color:var(--color-danger)">*</span></label>
@@ -1113,7 +1116,7 @@ window.Pages.scheduler = (() => {
         </div>
         <div style="grid-column:1/-1;">
           <label style="${labelStyle}">Note</label>
-          <input id="sch-ml-note" style="${inputStyle}" placeholder="Optional — e.g. Travelling to Mumbai" />
+          <input id="sch-ml-note" value="${esc(edit?.note || '')}" style="${inputStyle}" placeholder="Optional — e.g. Travelling to Mumbai" />
         </div>
       </div>`;
     const footerHTML = `
@@ -1121,7 +1124,7 @@ window.Pages.scheduler = (() => {
       <button type="button" id="sch-ml-save" class="btn-primary">Save</button>`;
     document.body.insertAdjacentHTML('beforeend', window.UI.modal({
       id: 'sch-ml-overlay',
-      title: 'Management',
+      title: edit ? 'Edit — Management' : 'Management',
       subtitle: "Days a Director / management is not available — on everyone's Scheduler and the Dashboard",
       width: 440,
       closeButtonId: 'sch-ml-close',
@@ -1138,6 +1141,11 @@ window.Pages.scheduler = (() => {
     fromEl.addEventListener('change', () => { if (!toEl.value || toEl.value < fromEl.value) toEl.value = fromEl.value; });
     const reasonEl = document.getElementById('sch-ml-reason'), otherEl = document.getElementById('sch-ml-other');
     reasonEl.addEventListener('change', () => { otherEl.style.display = reasonEl.value === '__other' ? '' : 'none'; if (reasonEl.value === '__other') otherEl.focus(); });
+    if (edit?.reason) {
+      const known = ['Ahmedabad Office', 'On Leave'].includes(edit.reason);
+      reasonEl.value = known ? edit.reason : '__other';
+      if (!known) { otherEl.value = edit.reason; otherEl.style.display = ''; }
+    }
     document.getElementById('sch-ml-name').focus();
     document.getElementById('sch-ml-save').addEventListener('click', async () => {
       const name = document.getElementById('sch-ml-name').value.trim();
@@ -1151,12 +1159,12 @@ window.Pages.scheduler = (() => {
       const btn = document.getElementById('sch-ml-save');
       btn.disabled = true; btn.textContent = 'Saving…';
       try {
-        await Utils.apiFetch('/api/management-leaves', {
-          method: 'POST',
-          body: JSON.stringify({ name, fromDate, toDate, reason, note: document.getElementById('sch-ml-note').value.trim() }),
+        await Utils.apiFetch('/api/management-leaves' + (edit ? '?id=' + encodeURIComponent(edit.id) : ''), {
+          method: edit ? 'PUT' : 'POST',
+          body: JSON.stringify({ name, fromDate, toDate, reason, halfDay: edit?.halfDay, note: document.getElementById('sch-ml-note').value.trim() }),
         });
         close();
-        Utils.showToast(`Leave added for ${name}`, 'success');
+        Utils.showToast(edit ? `Updated for ${name}` : `Leave added for ${name}`, 'success');
         _anchor = _startOfDay(new Date(fromDate + 'T00:00:00'));
         _sel = fromDate; _selEv = null;
         if (_hidden.has('leave')) { _hidden.delete('leave'); _store.set('sch-hidden', [..._hidden].join(',')); }
