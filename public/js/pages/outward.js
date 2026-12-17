@@ -67,7 +67,56 @@ window.Pages['outward'] = (() => {
   // Column count of the list table, which gains/loses Issued To and Size
   // depending on the book (8 fixed columns: Date, Item Code, Description,
   // Quantity, UOM, Source, Remarks, Actions).
-  function _colCount() { return 8 + (_showDepartment() ? 1 : 0) + (_showSize() ? 1 : 0); }
+  function _colCount() { return 8 + (_showDepartment() ? 1 : 0) + (_showSize() ? 1 : 0) + (_showLots() ? 1 : 0); }
+  // Trading sells out of a chosen purchase lot at a sale rate, so the form and
+  // list carry the lot, the purchase rate and the profit/loss (Janhavi ji,
+  // 17 Dec 2026 — replaces her hand-kept P&L sheet). See _imsTradingLots.
+  function _showLots() { return _category === 'Trading'; }
+  function _money(n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function _pnlHtml(v) {
+    if (v === null || v === undefined || !isFinite(v)) return '<span style="color:#94a3b8;">—</span>';
+    const c = v > 0 ? '#16a34a' : v < 0 ? '#dc2626' : '#64748b';
+    return '<b style="color:' + c + ';">' + (v > 0 ? 'Profit ' : v < 0 ? 'Loss ' : '') + esc(_money(Math.abs(v))) + '</b>';
+  }
+  function _lotLabel(l) {
+    return (l.date ? ((window.Utils && Utils.formatDate ? Utils.formatDate(l.date) : '') || l.date) : 'Opening stock')
+      + ' · ' + _fmtQty(l.remaining) + ' ' + (l.uom || '') + ' left'
+      + ' · ' + (l.rate != null ? _money(l.rate) : 'no rate')
+      + (l.vendor ? ' · ' + l.vendor : '');
+  }
+  async function _loadLots(row, code) {
+    const sel = row.querySelector('.outw-row-lot');
+    if (!sel) return;
+    delete row.dataset.lots;
+    sel.innerHTML = '<option value="">Loading lots…</option>';
+    let lots = [];
+    try { lots = code ? (await Utils.apiFetch('/api/ims/trading/lots?itemCode=' + encodeURIComponent(code)) || []) : []; } catch { lots = []; }
+    if (row.querySelector('.outw-row-code').value.trim() !== code) return; // code changed meanwhile
+    row.dataset.lots = String(lots.length);
+    sel.innerHTML = lots.length
+      ? (lots.length > 1 ? '<option value="">Select purchase lot…</option>' : '')
+        + lots.map(l => '<option value="' + esc(l.id) + '" data-rate="' + (l.rate != null ? esc(l.rate) : '') + '" data-rem="' + esc(l.remaining) + '">' + esc(_lotLabel(l)) + '</option>').join('')
+      : '<option value="">' + (code ? 'No stock lots' : 'Pick the item first') + '</option>';
+    _onLotChange(row);
+  }
+  function _onLotChange(row) {
+    const sel = row.querySelector('.outw-row-lot');
+    const cost = row.querySelector('.outw-row-cost');
+    if (!sel || !cost) return;
+    const opt = sel.selectedOptions[0];
+    const rate = opt && opt.value ? opt.dataset.rate : '';
+    if (rate !== '' && rate !== undefined) { cost.value = rate; cost.readOnly = true; cost.style.background = '#f8fafc'; }
+    else { if (cost.readOnly) cost.value = ''; cost.readOnly = false; cost.style.background = '#fff'; cost.placeholder = opt && opt.value ? 'Enter ₹' : '—'; }
+    _updatePnl(row);
+  }
+  function _updatePnl(row) {
+    const cell = row.querySelector('.outw-row-pnl');
+    if (!cell) return;
+    const qty = _num(row.querySelector('.outw-row-qty').value);
+    const cost = row.querySelector('.outw-row-cost').value.trim();
+    const sale = row.querySelector('.outw-row-rate').value.trim();
+    cell.innerHTML = qty && cost !== '' && sale !== '' ? _pnlHtml((_num(sale) - _num(cost)) * qty) : _pnlHtml(null);
+  }
 
   // Canonical UOM list, seeded from what's actually in use across the real
   // Stores/ALU catalogs (Kg/Ltr/PCS/PKT/FOOT/c.m etc.) plus a few common
@@ -226,7 +275,9 @@ window.Pages['outward'] = (() => {
       _setUomValue(row, 'row-uom', opt.dataset.uom || '');
       input.dataset.stock = opt.dataset.stock;
       dd.style.display = 'none';
+      _loadLots(row, input.value.trim());
     });
+    if (_showLots()) input.addEventListener('change', () => _loadLots(row, input.value.trim()));
     window.addEventListener('scroll', (e) => { if (e.target !== dd) dd.style.display = 'none'; }, { capture: true, signal: window.Router.pageSignal() });
     document.addEventListener('click', (e) => { if (e.target !== input) dd.style.display = 'none'; }, { signal: window.Router.pageSignal() });
   }
@@ -242,15 +293,21 @@ window.Pages['outward'] = (() => {
       + (_showSize() ? '<td data-label="Size" style="padding:6px;min-width:120px;"><input type="text" class="outw-row-size" placeholder="Size" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;" /></td>' : '')
       + '<td data-label="UOM" style="padding:6px;min-width:130px;">' + _uomFieldHtml('row-uom') + '</td>'
       + '<td data-label="Quantity" style="padding:6px;min-width:100px;"><input type="text" inputmode="decimal" class="outw-row-qty" placeholder="Qty" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;text-align:right;" /></td>'
+      + (_showLots()
+        ? '<td class="outw-c-wide" data-label="Purchase Lot" style="padding:6px;min-width:230px;"><select class="outw-row-lot" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;"><option value="">Pick the item first</option></select></td>'
+          + '<td data-label="Purchase ₹ / unit" style="padding:6px;min-width:95px;"><input type="text" inputmode="decimal" class="outw-row-cost" placeholder="—" readonly style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;text-align:right;background:#f8fafc;" /></td>'
+          + '<td data-label="Sale ₹ / unit" style="padding:6px;min-width:95px;"><input type="text" inputmode="decimal" class="outw-row-rate" placeholder="Sale ₹" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;text-align:right;" /></td>'
+          + '<td class="outw-row-pnl" data-label="Profit / Loss" style="padding:6px 8px;min-width:110px;font-size:12.5px;white-space:nowrap;"><span style="color:#94a3b8;">—</span></td>'
+        : '')
       + '<td class="outw-c-rm" style="padding:6px;text-align:center;"><button type="button" class="outw-row-remove" style="border:none;background:transparent;color:#ef4444;cursor:pointer;font-size:16px;line-height:1;" title="Remove row">×</button></td>'
     + '</tr>';
   }
 
   function _itemsTableHtml() {
     return '<div class="outw-items-wrap" style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
-      + '<table class="outw-items" style="width:100%;border-collapse:collapse;min-width:' + (_showSize() ? 900 : 780) + 'px;">'
+      + '<table class="outw-items" style="width:100%;border-collapse:collapse;min-width:' + (_showLots() ? 1380 : _showSize() ? 900 : 780) + 'px;">'
         + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
-          + ['Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['UOM', 'Quantity', '']).map(h => '<th style="padding:8px 6px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
+          + ['Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['UOM', 'Quantity']).concat(_showLots() ? ['Purchase Lot', 'Purchase ₹', 'Sale ₹', 'Profit / Loss'] : []).concat(['']).map(h => '<th style="padding:8px 6px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
         + '</tr></thead>'
         + '<tbody id="outw-items-tbody">' + _itemRowHtml() + '</tbody>'
       + '</table>'
@@ -259,6 +316,10 @@ window.Pages['outward'] = (() => {
 
   function _bindItemRow(rowEl) {
     _bindItemCodeInput(rowEl.querySelector('.outw-row-code'));
+    if (_showLots()) {
+      rowEl.querySelector('.outw-row-lot').addEventListener('change', () => _onLotChange(rowEl));
+      ['.outw-row-qty', '.outw-row-cost', '.outw-row-rate'].forEach(c => rowEl.querySelector(c).addEventListener('input', () => _updatePnl(rowEl)));
+    }
     _bindUomField(rowEl, 'row-uom');
     const removeBtn = rowEl.querySelector('.outw-row-remove');
     removeBtn.addEventListener('click', () => {
@@ -276,7 +337,14 @@ window.Pages['outward'] = (() => {
     return Array.from(document.querySelectorAll('#outw-items-tbody .outw-item-row')).map(row => {
       const codeInput = row.querySelector('.outw-row-code');
       const sizeInput = row.querySelector('.outw-row-size'); // absent off the Trading book
+      const lotSel = row.querySelector('.outw-row-lot');      // Trading only
+      const lotOpt = lotSel && lotSel.selectedOptions[0];
       return {
+        lotId: lotSel ? lotSel.value : '',
+        lotRemaining: lotOpt && lotOpt.value ? _num(lotOpt.dataset.rem) : null,
+        lotCount: _num(row.dataset.lots),
+        costRate: row.querySelector('.outw-row-cost') ? row.querySelector('.outw-row-cost').value.trim() : '',
+        rate: row.querySelector('.outw-row-rate') ? row.querySelector('.outw-row-rate').value.trim() : '',
         itemCode: codeInput.value.trim(),
         description: row.querySelector('.outw-row-desc').value.trim(),
         size: sizeInput ? sizeInput.value.trim() : '',
@@ -438,8 +506,17 @@ window.Pages['outward'] = (() => {
 
   // Column spans either side of the Quantity/UOM pair, which shift with the
   // book's optional Size and Issued To columns.
+  function _lotCellHtml(r) {
+    const lot = r.lotId === 'OPENING' ? 'Opening stock' : r.lotDate ? 'Lot ' + _dayLabel(String(r.lotDate).slice(0, 10)) : '';
+    const cost = r.costRate != null && r.costRate !== '' ? Number(r.costRate) : null;
+    const sale = r.rate != null && r.rate !== '' ? Number(r.rate) : null;
+    if (!lot && cost === null && sale === null) return '<span style="color:#94a3b8;">—</span>';
+    return (lot ? '<div style="color:#475569;">' + esc(lot) + '</div>' : '')
+      + '<div>' + (cost !== null ? esc(_money(cost)) : '?') + ' → ' + (sale !== null ? esc(_money(sale)) : '?') + '</div>'
+      + (cost !== null && sale !== null ? '<div>' + _pnlHtml((sale - cost) * _num(r.quantity)) + '</div>' : '');
+  }
   function _leadSpan() { return 3 + (_showSize() ? 1 : 0); }      // Date, Item Code, Description [, Size]
-  function _tailSpan() { return 3 + (_showDepartment() ? 1 : 0); } // [Issued To,] Source, Remarks, Actions
+  function _tailSpan() { return 3 + (_showDepartment() ? 1 : 0) + (_showLots() ? 1 : 0); } // [Issued To,] Source, Remarks, Actions
 
   // prefix is what the row is summing up ('Total', or a date) — the entry count
   // and the "cancelled excluded" note are appended the same way for both, so a
@@ -533,6 +610,7 @@ window.Pages['outward'] = (() => {
         + (_showSize() ? '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.size) + '</td>' : '')
         + '<td style="padding:8px 10px;font-size:12.5px;text-align:right;">' + esc(r.quantity) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.uom) + '</td>'
+        + (_showLots() ? '<td data-label="Lot · P&amp;L" style="padding:8px 10px;font-size:12px;line-height:1.45;">' + _lotCellHtml(r) + '</td>' : '')
         + (_showDepartment() ? '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.department) + '</td>' : '')
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.source) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;color:#64748b;">' + esc(r.remarks) + '</td>'
@@ -631,9 +709,9 @@ window.Pages['outward'] = (() => {
       + '</div>'
       + _filterBarHtml()
       + '<div class="outwl-wrap" style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
-        + '<table class="m-cards outwl-tbl" style="width:100%;border-collapse:collapse;min-width:' + (_showSize() ? 1020 : 920) + 'px;">'
+        + '<table class="m-cards outwl-tbl" style="width:100%;border-collapse:collapse;min-width:' + (_showLots() ? 1160 : _showSize() ? 1020 : 920) + 'px;">'
           + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
-            + ['Date', 'Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['Quantity', 'UOM']).concat(_showDepartment() ? ['Issued To'] : []).concat(['Source', 'Remarks', 'Actions']).map(h => '<th style="padding:8px 10px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
+            + ['Date', 'Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['Quantity', 'UOM']).concat(_showLots() ? ['Lot · P&L'] : []).concat(_showDepartment() ? ['Issued To'] : []).concat(['Source', 'Remarks', 'Actions']).map(h => '<th style="padding:8px 10px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
           + '</tr></thead>'
           + '<tbody id="outwl-body"><tr><td colspan="' + _colCount() + '" style="padding:16px;text-align:center;color:#94a3b8;font-size:12.5px;">Loading…</td></tr></tbody>'
         + '</table>'
@@ -699,6 +777,14 @@ window.Pages['outward'] = (() => {
     if (!items.length) { Utils.showToast('Add at least one item', 'error'); return; }
     const badQty = items.find(it => !_num(it.quantity) || _num(it.quantity) <= 0);
     if (badQty) { Utils.showToast('"' + badQty.itemCode + '" needs a Quantity greater than 0', 'error'); return; }
+    if (_showLots()) {
+      const noLot = items.find(it => it.lotCount > 0 && !it.lotId);
+      if (noLot) { Utils.showToast('Pick the purchase lot for "' + noLot.itemCode + '"', 'error'); return; }
+      const overLot = items.find(it => it.lotId && it.lotRemaining !== null && _num(it.quantity) > it.lotRemaining + 0.001);
+      if (overLot) { Utils.showToast('"' + overLot.itemCode + '": only ' + overLot.lotRemaining + ' left in that lot — use another row for the rest', 'error'); return; }
+      const badRate = items.find(it => (it.rate !== '' && isNaN(Number(it.rate))) || (it.costRate !== '' && isNaN(Number(it.costRate))));
+      if (badRate) { Utils.showToast('"' + badRate.itemCode + '": rate must be a number', 'error'); return; }
+    }
 
     // Warn but allow — never block a real issuance over a paperwork mismatch;
     // the server itself never hard-blocks this either (see _imsCreateTxn).
@@ -723,7 +809,7 @@ window.Pages['outward'] = (() => {
       try {
         await Utils.apiFetch('/api/ims/outward', {
           method: 'POST',
-          body: JSON.stringify({ date, itemCode: it.itemCode, description: it.description, size: it.size, uom: it.uom, quantity: it.quantity, department, remarks, category: _category, source }),
+          body: JSON.stringify({ date, itemCode: it.itemCode, description: it.description, size: it.size, uom: it.uom, quantity: it.quantity, department, remarks, category: _category, source, lotId: it.lotId, costRate: it.costRate, rate: it.rate }),
         });
         okCount++;
       } catch (err) {

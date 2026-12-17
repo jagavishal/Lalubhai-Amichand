@@ -65,7 +65,12 @@ window.Pages['inward'] = (() => {
   // Column count of the list table, which gains/loses Department and Size
   // depending on the book (8 fixed columns: Date, Item Code, Description,
   // Quantity, UOM, Source, Remarks, Actions).
-  function _colCount() { return 8 + (_showDepartment() ? 1 : 0) + (_showSize() ? 1 : 0); }
+  function _colCount() { return 8 + (_showDepartment() ? 1 : 0) + (_showSize() ? 1 : 0) + (_showRate() ? 1 : 0); }
+  // Trading records the purchase rate on each Inward — it becomes that
+  // purchase lot's cost when the stock is sold (Janhavi ji, 17 Dec 2026; see
+  // _imsTradingLots in server.js).
+  function _showRate() { return _category === 'Trading'; }
+  function _money(n) { return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
   // Canonical UOM list, seeded from what's actually in use across the real
   // Stores/ALU catalogs (Kg/Ltr/PCS/PKT/FOOT/c.m etc.) plus a few common
@@ -237,15 +242,19 @@ window.Pages['inward'] = (() => {
       + (_showSize() ? '<td data-label="Size" style="padding:6px;min-width:120px;"><input type="text" class="inw-row-size" placeholder="Size" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;" /></td>' : '')
       + '<td data-label="UOM" style="padding:6px;min-width:130px;">' + _uomFieldHtml('row-uom') + '</td>'
       + '<td data-label="Quantity" style="padding:6px;min-width:100px;"><input type="text" inputmode="decimal" class="inw-row-qty" placeholder="Qty" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;text-align:right;" /></td>'
+      + (_showRate()
+        ? '<td data-label="Purchase ₹ / unit" style="padding:6px;min-width:110px;"><input type="text" inputmode="decimal" class="inw-row-rate" placeholder="Purchase ₹" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid #e2e8f0;border-radius:6px;font-size:12.5px;text-align:right;" /></td>'
+          + '<td class="inw-row-value" data-label="Value" style="padding:6px 8px;min-width:110px;font-size:12.5px;text-align:right;white-space:nowrap;color:#475569;">—</td>'
+        : '')
       + '<td class="inw-c-rm" style="padding:6px;text-align:center;"><button type="button" class="inw-row-remove" style="border:none;background:transparent;color:#ef4444;cursor:pointer;font-size:16px;line-height:1;" title="Remove row">×</button></td>'
     + '</tr>';
   }
 
   function _itemsTableHtml() {
     return '<div class="inw-items-wrap" style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
-      + '<table class="inw-items" style="width:100%;border-collapse:collapse;min-width:' + (_showSize() ? 900 : 780) + 'px;">'
+      + '<table class="inw-items" style="width:100%;border-collapse:collapse;min-width:' + (_showRate() ? 1110 : _showSize() ? 900 : 780) + 'px;">'
         + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
-          + ['Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['UOM', 'Quantity', '']).map(h => '<th style="padding:8px 6px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
+          + ['Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['UOM', 'Quantity']).concat(_showRate() ? ['Purchase ₹', 'Value'] : []).concat(['']).map(h => '<th style="padding:8px 6px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
         + '</tr></thead>'
         + '<tbody id="inw-items-tbody">' + _itemRowHtml() + '</tbody>'
       + '</table>'
@@ -254,6 +263,14 @@ window.Pages['inward'] = (() => {
 
   function _bindItemRow(rowEl) {
     _bindItemCodeInput(rowEl.querySelector('.inw-row-code'));
+    if (_showRate()) {
+      const upd = () => {
+        const q = _num(rowEl.querySelector('.inw-row-qty').value), r = rowEl.querySelector('.inw-row-rate').value.trim();
+        rowEl.querySelector('.inw-row-value').textContent = q && r !== '' && !isNaN(Number(r)) ? _money(q * Number(r)) : '—';
+      };
+      rowEl.querySelector('.inw-row-qty').addEventListener('input', upd);
+      rowEl.querySelector('.inw-row-rate').addEventListener('input', upd);
+    }
     _bindUomField(rowEl, 'row-uom');
     const removeBtn = rowEl.querySelector('.inw-row-remove');
     removeBtn.addEventListener('click', () => {
@@ -276,6 +293,7 @@ window.Pages['inward'] = (() => {
         size: sizeInput ? sizeInput.value.trim() : '',
         uom: _getUomValue(row, 'row-uom'),
         quantity: row.querySelector('.inw-row-qty').value.trim(),
+        rate: row.querySelector('.inw-row-rate') ? row.querySelector('.inw-row-rate').value.trim() : '',
       };
     }).filter(it => it.itemCode);
   }
@@ -432,7 +450,7 @@ window.Pages['inward'] = (() => {
   // Column spans either side of the Quantity/UOM pair, which shift with the
   // book's optional Size and Department columns.
   function _leadSpan() { return 3 + (_showSize() ? 1 : 0); }      // Date, Item Code, Description [, Size]
-  function _tailSpan() { return 3 + (_showDepartment() ? 1 : 0); } // [Department,] Source, Remarks, Actions
+  function _tailSpan() { return 3 + (_showDepartment() ? 1 : 0) + (_showRate() ? 1 : 0); } // [Department,] Source, Remarks, Actions
 
   // prefix is what the row is summing up ('Total', or a date) — the entry count
   // and the "cancelled excluded" note are appended the same way for both, so a
@@ -526,6 +544,8 @@ window.Pages['inward'] = (() => {
         + (_showSize() ? '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.size) + '</td>' : '')
         + '<td style="padding:8px 10px;font-size:12.5px;text-align:right;">' + esc(r.quantity) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.uom) + '</td>'
+        + (_showRate() ? '<td data-label="Rate · Value" style="padding:8px 10px;font-size:12px;line-height:1.45;white-space:nowrap;">'
+          + (r.rate != null && r.rate !== '' ? esc(_money(r.rate)) + '<div style="color:#64748b;">' + esc(_money(Number(r.rate) * _num(r.quantity))) + '</div>' : '<span style="color:#94a3b8;">—</span>') + '</td>' : '')
         + (_showDepartment() ? '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.department) + '</td>' : '')
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.source) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;color:#64748b;">' + esc(r.remarks) + '</td>'
@@ -624,9 +644,9 @@ window.Pages['inward'] = (() => {
       + '</div>'
       + _filterBarHtml()
       + '<div class="inwl-wrap" style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
-        + '<table class="m-cards inwl-tbl" style="width:100%;border-collapse:collapse;min-width:' + (_showSize() ? 1020 : 920) + 'px;">'
+        + '<table class="m-cards inwl-tbl" style="width:100%;border-collapse:collapse;min-width:' + (_showRate() ? 1120 : _showSize() ? 1020 : 920) + 'px;">'
           + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
-            + ['Date', 'Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['Quantity', 'UOM']).concat(_showDepartment() ? ['Department'] : []).concat(['Source', 'Remarks', 'Actions']).map(h => '<th style="padding:8px 10px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
+            + ['Date', 'Item Code', 'Description'].concat(_showSize() ? ['Size'] : []).concat(['Quantity', 'UOM']).concat(_showRate() ? ['Rate · Value'] : []).concat(_showDepartment() ? ['Department'] : []).concat(['Source', 'Remarks', 'Actions']).map(h => '<th style="padding:8px 10px;text-align:left;font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(h) + '</th>').join('')
           + '</tr></thead>'
           + '<tbody id="inwl-body"><tr><td colspan="' + _colCount() + '" style="padding:16px;text-align:center;color:#94a3b8;font-size:12.5px;">Loading…</td></tr></tbody>'
         + '</table>'
@@ -692,6 +712,8 @@ window.Pages['inward'] = (() => {
     if (!items.length) { Utils.showToast('Add at least one item', 'error'); return; }
     const badQty = items.find(it => !_num(it.quantity) || _num(it.quantity) <= 0);
     if (badQty) { Utils.showToast('"' + badQty.itemCode + '" needs a Quantity greater than 0', 'error'); return; }
+    const badRate = items.find(it => it.rate !== '' && (isNaN(Number(it.rate)) || Number(it.rate) < 0));
+    if (badRate) { Utils.showToast('"' + badRate.itemCode + '": Purchase ₹ must be a number', 'error'); return; }
 
     const btn = document.getElementById('inw-submit-btn');
     btn.disabled = true; btn.textContent = 'Saving…';
@@ -706,7 +728,7 @@ window.Pages['inward'] = (() => {
       try {
         await Utils.apiFetch('/api/ims/inward', {
           method: 'POST',
-          body: JSON.stringify({ date, itemCode: it.itemCode, description: it.description, size: it.size, uom: it.uom, quantity: it.quantity, department, remarks, category: _category, source }),
+          body: JSON.stringify({ date, itemCode: it.itemCode, description: it.description, size: it.size, uom: it.uom, quantity: it.quantity, department, remarks, category: _category, source, rate: it.rate }),
         });
         okCount++;
       } catch (err) {

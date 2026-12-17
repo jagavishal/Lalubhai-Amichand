@@ -105,6 +105,7 @@ const S = { L1: 'Pending Approval', L2: 'Pending Final Approval', DONE: 'Approve
 const STATUSES = Object.values(S);
 const TOKEN_NS = 'tdoc:';
 const CFG = { l1: 'tdoc_l1', l2: 'tdoc_l2', cc: 'tdoc_cc_emails' };
+const L1_SKIP = 'No first approver set';
 const PAGE = 'trading-docs';
 const PLANTS = ['Renukoot', 'Hirakud', 'Taloja', 'Alupuram', 'Silvassa', 'Kollur'];
 const UNITS = ['Kg', 'MT', 'Nos', 'Mtr', 'Pcs'];
@@ -311,7 +312,7 @@ async function renderPdf(d, { verifyUrl = '', code = '', logo = null } = {}) {
     const slots = [
       { x: L, by: d.l1_by_name, at: d.l1_at, sig: d.l1_sig, caption: 'Approved by', wait: d.waitL1 },
       { x: R - slotW, by: d.l2_by_name, at: d.l2_at, sig: d.l2_sig, caption: 'Final Approval', wait: d.waitL2 },
-    ];
+    ].filter((s, i) => i || !(d.l1_remarks === L1_SKIP && !d.l1_by_name));
     for (const s of slots) {
       const boxTop = y;
       if (s.by && s.at) {
@@ -788,7 +789,9 @@ function mountTradingDocs(app, ctx) {
           heading: `${label} — ${level === 1 ? 'Your Approval Needed' : 'Final Approval Needed'}`,
           lead: level === 1
             ? `Hi <b>${escHtml(a.name)}</b>, <b>${escHtml(d.created_by_name)}</b> has created ${d.kind} No. <b>${escHtml(d.no)}</b>. Please check and approve or reject.`
-            : `Hi <b>${escHtml(a.name)}</b>, ${d.kind} No. <b>${escHtml(d.no)}</b> has been approved by <b>${escHtml(d.l1_by_name)}</b> and now needs your final approval.`,
+            : d.l1_by_name
+              ? `Hi <b>${escHtml(a.name)}</b>, ${d.kind} No. <b>${escHtml(d.no)}</b> has been approved by <b>${escHtml(d.l1_by_name)}</b> and now needs your final approval.`
+              : `Hi <b>${escHtml(a.name)}</b>, <b>${escHtml(d.created_by_name)}</b> has created ${d.kind} No. <b>${escHtml(d.no)}</b>. It needs your final approval.`,
           rows: summaryRows(d), extraHtml: itemsTableHtml(d),
           actions: mailButtons([['Approve & Sign', '#16a34a', url('approve')], ['Reject', '#dc2626', url('reject')]]),
           footer: 'Each button opens a confirm page — no login needed. Approving puts your digital signature on the document. The draft PDF is attached.',
@@ -979,8 +982,18 @@ function mountTradingDocs(app, ctx) {
     return true;
   }
 
+  // No Level-1 approver in Settings (Suresh bhai has no login yet, Dec 2026):
+  // the document skips step 1 and goes straight to the final approver. The
+  // marker in l1_remarks lets the PDF, mails and the page leave step 1 out.
+  async function skipL1(id, me) {
+    if (me.cfg.l1.length) return false;
+    const r = await pool.query(`UPDATE tdoc_docs SET status=$1, l1_remarks=$2, updated_at=NOW() WHERE id=$3 AND status=$4`, [S.L2, L1_SKIP, id, S.L1]);
+    if (!r.rowCount) return false;
+    await logStep(id, 'Sent for final approval', 'No first approver is set — sent straight to final approval', actor(me));
+    return true;
+  }
+
   async function requireApprovers(cfg) {
-    if (!cfg.l1.length) bad('No approver is set — an Admin must pick the approver in Settings first');
     if (!cfg.l2.length) bad('No final approver is set — an Admin must pick them in Settings first');
   }
 
@@ -997,7 +1010,7 @@ function mountTradingDocs(app, ctx) {
       [newId, kind, d.fy, d.seq, d.doc_date, d.party, d.place, d.plant, d.month_label, d.gst_mode, d.freight, d.delivery_from,
         JSON.stringify(d.items), JSON.stringify(d.totals), d.remarks, S.L1, d.content_hash, me.user.id, me.by]));
     await logStep(id, 'Created', `${kind} No. ${docNo(d)} · ${kind === 'PI' ? `${d.party} · ${inr(d.totals.grand)}` : `${d.plant} · ${fmtQty(d.totals.qty)} MT`}`, actor(me));
-    const skipped = await selfApprove(id, me);
+    const skipped = (await skipL1(id, me)) || (await selfApprove(id, me));
     notify(id, skipped ? 'l1' : 'submitted');
     return { id, no: docNo(d), status: skipped ? S.L2 : S.L1 };
   }));
@@ -1021,7 +1034,7 @@ function mountTradingDocs(app, ctx) {
     if (!r.rowCount) bad('It was just changed by someone else — reload');
     const resub = cur.status === S.REJECTED;
     await logStep(cur.id, resub ? 'Resubmitted' : 'Edited', str(b.note, 1000) || (resub ? 'Corrected after rejection' : ''), actor(me));
-    const skipped = await selfApprove(cur.id, me);
+    const skipped = (await skipL1(cur.id, me)) || (await selfApprove(cur.id, me));
     notify(cur.id, skipped ? 'l1' : 'submitted');
     return { ok: true, status: skipped ? S.L2 : S.L1 };
   }));

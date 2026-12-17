@@ -28,6 +28,10 @@ window.Pages['trading-docs'] = (() => {
   const pdfHref = (id, dl) => `${API}/documents/${encodeURIComponent(id)}/pdf${dl ? '?download=1' : ''}`;
   const sub = (t) => `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--color-primary);margin:18px 0 8px;">${esc(t)}</div>`;
   const l1Name = () => D.approvers.l1.join(' / ') || 'Approver (not set)';
+  // No first approver set → documents go straight to the final approver.
+  const noL1 = () => !D.approvers.l1.length;
+  const L1_SKIP = 'No first approver set';
+  const flowText = () => noL1() ? `${l2Name()} (final approval)` : `${l1Name()} → ${l2Name()} (final)`;
   const l2Name = () => D.approvers.l2.join(' / ') || 'Final approver (not set)';
 
   /* ── Load ─────────────────────────────────────────────────────────── */
@@ -83,7 +87,7 @@ window.Pages['trading-docs'] = (() => {
           .td-rows-wrap { overflow-x:auto; } .td-rows { min-width:720px; }
         }
       </style>
-      ${H.header('PO & PI Approval', `Trading Division · Create → ${l1Name()} → ${l2Name()} (final) · digitally signed PDF`,
+      ${H.header('PO & PI Approval', `Trading Division · Create → ${flowText()} · digitally signed PDF`,
         D.me.page ? '<div style="display:flex;gap:8px;"><button id="td-new-po" class="btn-primary btn-sm">+ New PO</button><button id="td-new-pi" class="btn-primary btn-sm">+ New PI</button></div>' : '')}
       ${(D.me.l1 || D.me.l2) && !D.me.hasSignature ? `<div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:10px 14px;font-size:12.5px;margin-bottom:12px;">
         You approve these documents but have <b>no signature saved</b> — your approvals will show your typed name. <button class="td-link" data-go-tab="sign">Add your signature</button></div>` : ''}
@@ -217,7 +221,7 @@ window.Pages['trading-docs'] = (() => {
     H.openModal({
       id: 'td-form', width: 1000,
       title: `${doc ? (doc.status === 'Rejected' ? 'Correct & Resubmit' : 'Edit') : 'New'} ${isPO ? 'Purchase Order — Requisition Extrusion' : 'Proforma Invoice'}`,
-      subtitle: `Goes to ${l1Name()} for approval, then ${l2Name()} for final approval`,
+      subtitle: noL1() ? `Goes to ${l2Name()} for final approval` : `Goes to ${l1Name()} for approval, then ${l2Name()} for final approval`,
       bodyHTML: `
         <datalist id="td-plants">${D.lists.PLANTS.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
         <datalist id="td-months">${monthOptions().map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
@@ -261,34 +265,54 @@ window.Pages['trading-docs'] = (() => {
         document.getElementById('tf-add').addEventListener('click', () => { body.insertAdjacentHTML('beforeend', isPO ? poRow() : piRow()); });
         // Section No. → description / size from the IMS Trading catalog, the
         // way IMS Outward fills a line (Sushil ji, 3 Dec 2026).
+        // The field holds the real section number (Janhavi ji, 17 Dec 2026:
+        // "10406 aana chahiye", not the IMS code TRD…). IMS keeps it inside
+        // the description — "Alum. Rod 5668 x 6082T6 x 3658" → 5668 / 6082T6
+        // / 3658 — so each dropdown option is "section · alloy · length" and
+        // picking one leaves just the section number in the box.
         let SECTIONS = [];
+        const parseSec = (m) => {
+          const parts = String(m.description || '').split(/\s+[x×]\s+/i).map((t) => t.trim());
+          // Last section-like word before the first " x ": 5668, F069, R-5107, 57.15 — not "90mm" / 3".
+          const head = (parts[0] || '').replace(/\b([A-Z]{1,2})\s*-\s*(\d)/gi, '$1-$2').replace(/[()]/g, ' ').replace(/^[A-Za-z. ]*?\.(?=\w)/, (x) => x + ' ').split(/\s+/);
+          const sec = head.filter((t) => /^[A-Z]{0,2}-?\d[\w.\-]*$/i.test(t) && !/(mm|")$/i.test(t)).pop();
+          return { section: sec || m.itemCode, alloy: parts[1] || '', length: (parts[2] || '').split(/\s+/)[0] || '' };
+        };
+        const optKey = (m) => [m.sec.section, m.sec.alloy, m.sec.length, m.size].filter(Boolean).join(' · ');
         H.api('/api/ims/items?category=Trading').then((list) => {
-          SECTIONS = Array.isArray(list) ? list : [];
+          SECTIONS = (Array.isArray(list) ? list : []).map((m) => ({ ...m, sec: parseSec(m) }));
           const dl = document.getElementById('td-sections');
-          if (dl) dl.innerHTML = SECTIONS.map((m) => `<option value="${esc(m.itemCode)}">${esc([m.description, m.size].filter(Boolean).join(' · '))}</option>`).join('');
+          if (dl) dl.innerHTML = SECTIONS.map((m) => `<option value="${esc(optKey(m))}">${esc(m.description)}</option>`).join('');
         }).catch(() => {});
         const findSection = (v) => {
           const k = String(v || '').trim().toLowerCase();
           if (!k) return null;
-          return SECTIONS.find((m) => String(m.itemCode).toLowerCase() === k)
-            || SECTIONS.find((m) => String(m.itemCode).toLowerCase().replace(/^[a-z]+[-\s]*/, '') === k) || null;
+          const one = (list) => (list.length === 1 ? list[0] : null);
+          return SECTIONS.find((m) => optKey(m).toLowerCase() === k)
+            || SECTIONS.find((m) => String(m.itemCode).toLowerCase() === k)
+            || one(SECTIONS.filter((m) => m.sec.section.toLowerCase() === k)) || null;
         };
         body.addEventListener('change', (ev) => {
           const inp = ev.target.closest('[data-k=section]');
           if (!inp) return;
           const m = findSection(inp.value);
           if (!m) return;
+          inp.value = m.sec.section;
           const tr = inp.closest('tr');
           if (isPO) {
             const size = tr.querySelector('[data-k=size]');
             if (size && m.size) size.value = m.size;
+            for (const [k, v] of [['alloy', m.sec.alloy], ['cut_length', m.sec.length]]) {
+              const el = tr.querySelector(`[data-k=${k}]`);
+              if (el && v && (!el.value.trim() || el.dataset.auto === '1')) { el.value = v; el.dataset.auto = '1'; }
+            }
           } else {
             const ds = tr.querySelector('[data-k=description]');
             if (ds && (!ds.value.trim() || ds.dataset.auto === '1')) { ds.value = [m.description, m.size].filter(Boolean).join(' '); ds.dataset.auto = '1'; }
           }
           recalc();
         });
-        body.addEventListener('input', (ev) => { if (ev.target.matches('[data-k=description]')) ev.target.dataset.auto = '0'; });
+        body.addEventListener('input', (ev) => { if (ev.target.matches('[data-k=description],[data-k=alloy],[data-k=cut_length]')) ev.target.dataset.auto = '0'; });
         body.addEventListener('click', (ev) => { if (ev.target.closest('[data-del-row]')) { ev.target.closest('tr').remove(); recalc(); } });
         document.getElementById('td-form').addEventListener('input', recalc);
         document.getElementById('td-form').addEventListener('change', recalc);
@@ -508,18 +532,18 @@ window.Pages['trading-docs'] = (() => {
 
   /* ── Document drawer ──────────────────────────────────────────────── */
 
-  const ACTION_COLOUR = { Created: '#0150AA', Edited: '#0150AA', Resubmitted: '#0150AA', Approved: '#16a34a', 'Final Approved': '#16a34a', Rejected: '#dc2626', 'Rejected (final)': '#dc2626' };
+  const ACTION_COLOUR = { Created: '#0150AA', 'Sent for final approval': '#0150AA', Edited: '#0150AA', Resubmitted: '#0150AA', Approved: '#16a34a', 'Final Approved': '#16a34a', Rejected: '#dc2626', 'Rejected (final)': '#dc2626' };
 
   function steps(d) {
     const st = (cls, title, line) => `<div class="td-step ${cls}"><b>${esc(title)}</b>${line}</div>`;
     const rej = d.status === 'Rejected';
-    const rejAt1 = rej && !d.l1_by_name;
+    const skip1 = !d.l1_by_name && d.l1_remarks === L1_SKIP;
+    const rejAt1 = rej && !d.l1_by_name && !skip1;
     return `<div class="td-steps">
       ${st('done', 'Created', `${esc(d.created_by_name)} · ${H.fmtDate(d.created_at)}`)}
       <div class="td-arrow">→</div>
-      ${d.l1_by_name ? st('done', `✔ Approved — ${d.l1_by_name}`, `${H.fmtDate(d.l1_at)} ${H.fmtTime(d.l1_at)}`)
-        : st(rejAt1 ? 'bad' : d.status === 'Pending Approval' ? 'now' : '', rejAt1 ? `✖ Rejected — ${d.rejected_by}` : `Approval — ${l1Name()}`, rejAt1 ? esc(d.reject_reason) : 'Waiting')}
-      <div class="td-arrow">→</div>
+      ${skip1 ? '' : (d.l1_by_name ? st('done', `✔ Approved — ${d.l1_by_name}`, `${H.fmtDate(d.l1_at)} ${H.fmtTime(d.l1_at)}`)
+        : st(rejAt1 ? 'bad' : d.status === 'Pending Approval' ? 'now' : '', rejAt1 ? `✖ Rejected — ${d.rejected_by}` : `Approval — ${l1Name()}`, rejAt1 ? esc(d.reject_reason) : 'Waiting')) + '<div class="td-arrow">→</div>'}
       ${d.l2_by_name ? st('done', `✔ Final — ${d.l2_by_name}`, `${H.fmtDate(d.l2_at)} ${H.fmtTime(d.l2_at)}`)
         : st(rej && !rejAt1 ? 'bad' : d.status === 'Pending Final Approval' ? 'now' : '', rej && !rejAt1 ? `✖ Rejected — ${d.rejected_by}` : `Final Approval — ${l2Name()}`, rej && !rejAt1 ? esc(d.reject_reason) : d.status === 'Pending Final Approval' ? 'Waiting' : '—')}
     </div>`;
@@ -556,7 +580,7 @@ window.Pages['trading-docs'] = (() => {
         ${d.verify ? `<div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:10px 14px;font-size:12.5px;margin-bottom:12px;">
           Digitally approved · verification code <b>${esc(d.verify.code)}</b> · <a href="${esc(d.verify.url)}" target="_blank" rel="noopener" style="color:#166534;font-weight:700;">verify page</a></div>` : ''}
         <iframe src="${pdfHref(d.id)}#view=FitH" title="PDF" style="width:100%;height:620px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;"></iframe>
-        ${[d.l1_remarks && `<b>${esc(d.l1_by_name)}:</b> ${esc(d.l1_remarks)}`, d.l2_remarks && `<b>${esc(d.l2_by_name)}:</b> ${esc(d.l2_remarks)}`].filter(Boolean).map((x) => `<div style="font-size:12.5px;color:#475569;margin-top:8px;">${x}</div>`).join('')}
+        ${[d.l1_remarks && d.l1_by_name && `<b>${esc(d.l1_by_name)}:</b> ${esc(d.l1_remarks)}`, d.l2_remarks && `<b>${esc(d.l2_by_name)}:</b> ${esc(d.l2_remarks)}`].filter(Boolean).map((x) => `<div style="font-size:12.5px;color:#475569;margin-top:8px;">${x}</div>`).join('')}
         ${sub('History')}
         <div>${r.log.map((n) => `<div style="border-left:3px solid ${ACTION_COLOUR[n.action] || '#cbd5e1'};padding:4px 0 4px 10px;margin:6px 0;">
           <div style="font-size:12.5px;color:#1e293b;"><b>${esc(n.action)}</b> · ${esc(n.by)}</div>

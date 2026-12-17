@@ -1405,6 +1405,124 @@ window.Pages = window.Pages || {};
       if (!_seriesLoaded) _loadSeries();
     }
 
+    /* ══ Profit & Loss tab (Trading only) ════════════════════════════════════
+       Janhavi ji, 17 Dec 2026: her sheet listed each sale with the purchase
+       date/price it came out of and the profit or loss, typed by hand. Now
+       Outward carries the lot + sale rate, so this reads it back from
+       /api/ims/trading/pnl. Rows without both rates are shown, not counted. */
+    const _pnlMonthStart = () => _today().slice(0, 8) + '01';
+    let _pnl = { from: '', to: '', rows: [], loaded: false, loading: false, error: '', gen: 0 };
+    function _pnlDate(iso) { return (Utils.formatDate && Utils.formatDate(iso)) || iso || ''; }
+    function _pnlMoney(n) { return '₹' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    async function _loadPnl() {
+      const gen = ++_pnl.gen;
+      _pnl.loading = true; _pnl.error = '';
+      _renderPnlBody();
+      try {
+        const params = new URLSearchParams({ from: _pnl.from, to: _pnl.to });
+        const rows = await Utils.apiFetch('/api/ims/trading/pnl?' + params.toString()) || [];
+        if (gen !== _pnl.gen) return;
+        _pnl.rows = rows; _pnl.loaded = true;
+      } catch (e) {
+        if (gen !== _pnl.gen) return;
+        _pnl.error = e.message || 'Could not load';
+      }
+      _pnl.loading = false;
+      _renderPnlBody();
+    }
+    function _pnlTotals(rows) {
+      const t = { qty: 0, cost: 0, sale: 0, profit: 0, loss: 0, counted: 0, missing: 0 };
+      for (const r of rows) {
+        if (r.pnl === null || r.pnl === undefined) { t.missing++; continue; }
+        t.counted++;
+        t.qty += _num(r.quantity);
+        t.cost += _num(r.costRate) * _num(r.quantity);
+        t.sale += _num(r.saleRate) * _num(r.quantity);
+        if (r.pnl > 0) t.profit += r.pnl; else t.loss += -r.pnl;
+      }
+      t.net = t.profit - t.loss;
+      return t;
+    }
+    function _pnlLot(r) { return r.lotId === 'OPENING' ? 'Opening stock' : r.lotDate ? _pnlDate(r.lotDate) : '—'; }
+    function _renderPnlBody() {
+      if (!_isActive()) return;
+      const el = document.getElementById('ims-pnl-body');
+      if (!el) return;
+      if (_pnl.loading && !_pnl.loaded) { el.innerHTML = '<p style="color:#94a3b8;font-size:12.5px;">Loading…</p>'; return; }
+      if (_pnl.error) { el.innerHTML = '<p style="color:#ef4444;font-size:12.5px;">' + esc(_pnl.error) + '</p>'; return; }
+      const rows = _pnl.rows;
+      const t = _pnlTotals(rows);
+      const tile = (label, value, color) => '<div style="flex:1 1 150px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;">'
+        + '<div style="font-size:11px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;">' + esc(label) + '</div>'
+        + '<div style="font-size:17px;font-weight:700;color:' + (color || '#0f172a') + ';margin-top:3px;">' + esc(value) + '</div></div>';
+      const th = (h, right) => '<th style="padding:8px 10px;text-align:' + (right ? 'right' : 'left') + ';font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;">' + esc(h) + '</th>';
+      const td = (v, extra) => '<td style="padding:8px 10px;font-size:12.5px;' + (extra || '') + '">' + v + '</td>';
+      const body = rows.length ? rows.map(r => '<tr style="border-bottom:1px solid #f1f5f9;">'
+        + td(esc(_pnlDate(r.date)), 'white-space:nowrap;')
+        + td('<b>' + esc(r.itemCode) + '</b>')
+        + td(esc(r.itemName))
+        + td(esc(r.size))
+        + td(esc(_fmtQty(r.quantity)) + ' ' + esc(r.uom || ''), 'text-align:right;white-space:nowrap;')
+        + td(esc(_pnlLot(r)), 'white-space:nowrap;')
+        + td(r.costRate != null ? esc(_pnlMoney(r.costRate)) : '<span style="color:#94a3b8;">—</span>', 'text-align:right;')
+        + td(r.saleRate != null ? esc(_pnlMoney(r.saleRate)) : '<span style="color:#94a3b8;">—</span>', 'text-align:right;')
+        + td(r.pnl > 0 ? esc(_pnlMoney(r.pnl)) : '', 'text-align:right;color:#16a34a;font-weight:600;')
+        + td(r.pnl < 0 ? esc(_pnlMoney(-r.pnl)) : '', 'text-align:right;color:#dc2626;font-weight:600;')
+        + td(r.pnl == null ? '<span style="color:#94a3b8;">rate missing</span>' : r.pnl > 0 ? '<b style="color:#16a34a;">Profit</b>' : r.pnl < 0 ? '<b style="color:#dc2626;">Loss</b>' : 'Nil')
+        + td(esc(r.remarks || ''), 'color:#64748b;')
+        + '</tr>').join('')
+        : '<tr><td colspan="12" style="padding:16px;text-align:center;color:#94a3b8;font-size:12.5px;">No Trading Outward in these dates</td></tr>';
+      const foot = rows.length ? '<tr style="border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700;">'
+        + '<td colspan="4" style="padding:10px;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;">Total · ' + t.counted + ' sale' + (t.counted === 1 ? '' : 's') + (t.missing ? ' (' + t.missing + ' without rates left out)' : '') + '</td>'
+        + td(esc(_fmtQty(t.qty)), 'text-align:right;') + '<td></td>'
+        + td(esc(_pnlMoney(t.cost)), 'text-align:right;') + td(esc(_pnlMoney(t.sale)), 'text-align:right;')
+        + td(esc(_pnlMoney(t.profit)), 'text-align:right;color:#16a34a;') + td(esc(_pnlMoney(t.loss)), 'text-align:right;color:#dc2626;')
+        + td(t.net >= 0 ? '<span style="color:#16a34a;">Net Profit</span>' : '<span style="color:#dc2626;">Net Loss</span>') + '<td></td></tr>' : '';
+      el.innerHTML = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">'
+          + tile('Qty sold', _fmtQty(t.qty)) + tile('Purchase value', _pnlMoney(t.cost)) + tile('Sale value', _pnlMoney(t.sale))
+          + tile('Profit', _pnlMoney(t.profit), '#16a34a') + tile('Loss', _pnlMoney(t.loss), '#dc2626')
+          + tile(t.net >= 0 ? 'Net Profit' : 'Net Loss', _pnlMoney(Math.abs(t.net)), t.net >= 0 ? '#16a34a' : '#dc2626')
+        + '</div>'
+        + '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
+          + '<table style="width:100%;border-collapse:collapse;min-width:1200px;">'
+            + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
+              + th('Date') + th('Item Code') + th('Description') + th('Size') + th('Qty', 1) + th('Purchase Lot') + th('Purchase ₹', 1) + th('Sale ₹', 1) + th('Profit', 1) + th('Loss', 1) + th('P / L') + th('Remarks')
+            + '</tr></thead><tbody>' + body + foot + '</tbody></table></div>';
+    }
+    function _exportPnlCSV() {
+      const rows = _pnl.rows;
+      if (!rows.length) { Utils.showToast('Nothing to export', 'warning'); return; }
+      const t = _pnlTotals(rows);
+      const out = rows.map(r => [_pnlDate(r.date), r.itemCode, r.itemName, r.size, r.quantity, r.uom, _pnlLot(r), r.costRate ?? '', r.saleRate ?? '',
+        r.pnl > 0 ? r.pnl : '', r.pnl < 0 ? -r.pnl : '', r.pnl == null ? 'Rate missing' : r.pnl > 0 ? 'Profit' : r.pnl < 0 ? 'Loss' : 'Nil', r.remarks || '']);
+      out.push(['Total', '', '', '', t.qty, '', '', t.cost, t.sale, t.profit, t.loss, t.net >= 0 ? 'Net Profit ' + t.net.toFixed(2) : 'Net Loss ' + (-t.net).toFixed(2), '']);
+      _downloadCSV('IMS_Trading_PnL_' + _pnl.from + '_to_' + _pnl.to + '.csv',
+        ['Date', 'Item Code', 'Description', 'Size', 'Qty', 'UOM', 'Purchase Lot', 'Purchase Rate', 'Sale Rate', 'Profit', 'Loss', 'P/L', 'Remarks'], out);
+    }
+    function _renderPnl() {
+      if (!_isActive()) return;
+      const el = document.getElementById('ims-tabbody');
+      if (!el) return;
+      if (!_pnl.from) { _pnl.from = _pnlMonthStart(); _pnl.to = _today(); }
+      const inStyle = 'padding:8px 10px;border:1.5px solid #e2e8f0;border-radius:8px;font-size:12.5px;';
+      const btn = 'padding:8px 14px;border-radius:8px;background:#fff;border:1.5px solid #e2e8f0;color:#1e293b;font-size:12.5px;font-weight:600;cursor:pointer;';
+      el.innerHTML = '<p style="font-size:12.5px;color:#64748b;margin:0 0 12px;">Each Trading sale with the purchase lot it came out of. Purchase ₹ comes from the Inward entry; enter the Sale ₹ on Outward.</p>'
+        + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">'
+          + '<input type="date" id="ims-pnl-from" value="' + esc(_pnl.from) + '" style="' + inStyle + '">'
+          + '<span style="color:#94a3b8;font-size:12px;">to</span>'
+          + '<input type="date" id="ims-pnl-to" value="' + esc(_pnl.to) + '" style="' + inStyle + '">'
+          + '<button type="button" id="ims-pnl-refresh" style="' + btn + '">Refresh</button>'
+          + '<button type="button" id="ims-pnl-csv" style="' + btn + '">Export CSV</button>'
+        + '</div>'
+        + '<div id="ims-pnl-body"></div>';
+      const reload = () => { _pnl.from = document.getElementById('ims-pnl-from').value; _pnl.to = document.getElementById('ims-pnl-to').value; _loadPnl(); };
+      document.getElementById('ims-pnl-from').addEventListener('change', reload);
+      document.getElementById('ims-pnl-to').addEventListener('change', reload);
+      document.getElementById('ims-pnl-refresh').addEventListener('click', reload);
+      document.getElementById('ims-pnl-csv').addEventListener('click', _exportPnlCSV);
+      _loadPnl();
+    }
+
     /* ── View-mode toggle (Item List vs Day-wise Stock) ─────────────────── */
     function _viewToggleHtml() {
       function tab(mode, label) {
@@ -1517,7 +1635,7 @@ window.Pages = window.Pages || {};
 
     function _topTabsHtml() {
       const tabs = [['inward', 'Inward'], ['outward', 'Outward'], ['report', 'Report']]
-        .concat(_isTrading ? [['series', 'Series Chart']] : []);
+        .concat(_isTrading ? [['series', 'Series Chart'], ['pnl', 'Profit & Loss']] : []);
       return '<div class="ims-tabs" style="display:flex;gap:6px;margin-bottom:18px;border-bottom:1px solid #e2e8f0;">'
         + tabs.map(([key, label]) => '<button type="button" class="ims-top-tab" data-tab="' + key + '"' + (_topTab === key ? ' data-active="1"' : '') + ' style="'
           + 'padding:9px 16px;border:none;background:transparent;cursor:pointer;font-size:13px;font-weight:700;'
@@ -1562,6 +1680,7 @@ window.Pages = window.Pages || {};
       if (_topTab === 'inward')  { window.Pages['inward'].render(mountOpts); return; }
       if (_topTab === 'outward') { window.Pages['outward'].render(mountOpts); return; }
       if (_topTab === 'series')  { _renderSeries(); return; }
+      if (_topTab === 'pnl')     { _renderPnl(); return; }
       _renderReport();
     }
 

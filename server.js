@@ -392,6 +392,14 @@ const SCHEMA = [
   // department ("IMS Inward form me Dept nahi, vendor ka naam aata"). Outward
   // keeps using department (where the stock went).
   `ALTER TABLE ims_transactions ADD COLUMN IF NOT EXISTS vendor VARCHAR(255) NOT NULL DEFAULT ''`,
+  // Trading lots + profit/loss (Janhavi ji, 17 Dec 2026). rate = purchase
+  // ₹/unit on an Inward, sale ₹/unit on an Outward. An Outward names the Inward
+  // it came out of in lot_id ('OPENING' = stock older than the ERP's inward
+  // entries) and snapshots that lot's purchase rate in cost_rate. See
+  // _imsTradingLots.
+  `ALTER TABLE ims_transactions ADD COLUMN IF NOT EXISTS rate DECIMAL(12,2) NULL`,
+  `ALTER TABLE ims_transactions ADD COLUMN IF NOT EXISTS lot_id VARCHAR(16) NOT NULL DEFAULT ''`,
+  `ALTER TABLE ims_transactions ADD COLUMN IF NOT EXISTS cost_rate DECIMAL(12,2) NULL`,
   // ── Departments master — the ONE list behind every Department dropdown in the
   // app (Users, Daily Task, IMS Inward/Outward, PR Creation, PO Creation). Each
   // of those used to carry its own hardcoded list, so the same shop floor was
@@ -16337,6 +16345,26 @@ async function _imsCreateTxn(direction, body, user) {
   // instead of a department); Outward posts nothing here and stores ''.
   const vendor = String(body.vendor || '').trim().slice(0, 255);
   const delta = direction === 'IN' ? quantity : -quantity;
+  // Trading: purchase rate on an Inward, sale rate + the purchase lot on an
+  // Outward (see _imsTradingLots). Every other book posts none of these.
+  const rateOf = (v) => {
+    if (v === undefined || v === null || String(v).trim() === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw Object.assign(new Error('Rate must be a number, 0 or more'), { status: 400 });
+    return Math.round(n * 100) / 100;
+  };
+  const rate = rateOf(body.rate);
+  let lotId = '';
+  let costRate = null;
+  if (direction === 'OUT' && String(body.lotId || '').trim()) {
+    lotId = String(body.lotId).trim().slice(0, 16);
+    const lot = (await _imsTradingLots(itemCode)).find(l => l.id === lotId);
+    if (!lot) throw Object.assign(new Error('That purchase lot has no stock left — pick another'), { status: 400 });
+    if (quantity > lot.remaining + 0.001) {
+      throw Object.assign(new Error(`Only ${lot.remaining} ${lot.uom || ''} left in the lot of ${lot.date || 'opening stock'} — split the quantity across lots`.replace(/\s+/g, ' ')), { status: 400 });
+    }
+    costRate = lot.rate != null ? lot.rate : rateOf(body.costRate);
+  }
   // The insert and the balance update used to be two independent pool.query()
   // calls with only a best-effort compensating delete if the second one
   // failed — a process crash/timeout between the two (not just a query-level
@@ -16351,9 +16379,9 @@ async function _imsCreateTxn(direction, body, user) {
   try {
     await c.query('BEGIN');
     id = await withSeqId('ims_transactions', direction, 6, (newId) => c.query(
-      `INSERT INTO ims_transactions (id, txn_date, direction, item_code, item_name, size, quantity, uom, department, remarks, status, created_by, source, vendor)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Active',$11,$12,$13)`,
-      [newId, txnDate, direction, itemCode, body.description || '', size, quantity, body.uom || '', department, body.remarks || '', user, source, vendor]
+      `INSERT INTO ims_transactions (id, txn_date, direction, item_code, item_name, size, quantity, uom, department, remarks, status, created_by, source, vendor, rate, lot_id, cost_rate)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Active',$11,$12,$13,$14,$15,$16)`,
+      [newId, txnDate, direction, itemCode, body.description || '', size, quantity, body.uom || '', department, body.remarks || '', user, source, vendor, rate, lotId, costRate]
     ));
     await c.query('UPDATE ims_items SET current_stock = current_stock + $1 WHERE item_code=$2', [delta, itemCode]);
     await c.query('COMMIT');
@@ -16362,6 +16390,48 @@ async function _imsCreateTxn(direction, body, user) {
     throw e;
   } finally { c.release(); }
   return id;
+}
+
+/* ── Trading purchase lots ────────────────────────────────────────────────────
+   Janhavi ji (17 Dec 2026): one section is bought on several dates at
+   different prices; selling, she picks WHICH purchase it comes out of, sees
+   that purchase price, types the sale price, and the profit/loss falls out —
+   what her hand-kept sheet does today.
+   A lot is an Active Inward of the item. Its balance is its quantity less the
+   Active Outwards that name it (lot_id) — computed, never stored, so a
+   cancelled Outward gives its quantity back on its own. The lots must still
+   add up to the item's current_stock, which also moved through untagged
+   Outwards (before lots existed), physical-stock adjustments and the opening
+   seed:
+     lots > stock → the difference is taken off the oldest lots first (FIFO);
+     lots < stock → the rest is an "Opening stock" lot (id 'OPENING', no rate).
+   Rounded to 0.01 (DECIMAL(12,2) columns). */
+async function _imsTradingLots(itemCode) {
+  const [item] = await q('SELECT current_stock, uom FROM ims_items WHERE item_code=$1', [itemCode]);
+  if (!item) return [];
+  const ins = await q(
+    `SELECT id, txn_date, quantity, rate, vendor, source, uom FROM ims_transactions
+      WHERE item_code=$1 AND direction='IN' AND COALESCE(status,'Active') <> 'Cancelled' ORDER BY txn_date, created_at, id`, [itemCode]);
+  const used = new Map((await q(
+    `SELECT lot_id, COALESCE(SUM(quantity),0) AS qty FROM ims_transactions
+      WHERE item_code=$1 AND direction='OUT' AND lot_id <> '' AND COALESCE(status,'Active') <> 'Cancelled' GROUP BY lot_id`, [itemCode]))
+    .map(r => [r.lot_id, Number(r.qty) || 0]));
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const lots = ins.map(r => ({
+    id: r.id, date: _imsDayKey(r.txn_date), quantity: Number(r.quantity) || 0,
+    remaining: r2((Number(r.quantity) || 0) - (used.get(r.id) || 0)),
+    rate: r.rate == null ? null : Number(r.rate), vendor: r.vendor || '', source: r.source || '', uom: r.uom || item.uom || '',
+  }));
+  let extra = r2(lots.reduce((a, l) => a + Math.max(0, l.remaining), 0) - (Number(item.current_stock) || 0));
+  for (const l of lots) {
+    if (extra <= 0) break;
+    const take = Math.min(Math.max(0, l.remaining), extra);
+    l.remaining = r2(l.remaining - take);
+    extra = r2(extra - take);
+  }
+  const out = lots.filter(l => l.remaining > 0.004);
+  if (extra < -0.004) out.unshift({ id: 'OPENING', date: '', quantity: -extra, remaining: -extra, rate: null, vendor: '', source: 'Opening stock', uom: item.uom || '' });
+  return out;
 }
 
 async function _imsCancelTxn(id, direction, user) {
@@ -16477,7 +16547,9 @@ function _imsTxnListQuery(direction, category, columns) {
   return { sql, params };
 }
 const IMS_TXN_LIST_COLUMNS = `t.id, t.txn_date AS date, t.item_code AS itemCode, t.item_name AS itemName,
-  t.size, t.quantity, t.uom, t.department, t.vendor, t.remarks, t.status, t.created_by AS createdBy, t.created_at AS createdAt, t.source`;
+  t.size, t.quantity, t.uom, t.department, t.vendor, t.remarks, t.status, t.created_by AS createdBy, t.created_at AS createdAt, t.source,
+  t.rate, t.lot_id AS lotId, t.cost_rate AS costRate,
+  (SELECT lt.txn_date FROM ims_transactions lt WHERE lt.id = t.lot_id) AS lotDate`;
 
 /* ── Paged Inward / Outward ledger ────────────────────────────────────────────
    The list used to be "newest 1000 rows, filter in the browser": the Trading
@@ -16649,6 +16721,47 @@ app.delete('/api/ims/outward', requireAuth, requireSuperAdmin, async (req, res) 
     await _imsDeleteTxn(id);
     return res.json({ success: true });
   } catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
+});
+
+// Purchase lots of one Trading item, oldest first — the Outward form's
+// "Purchase lot" picker.
+app.get('/api/ims/trading/lots', requireAuth, async (req, res) => {
+  try {
+    await ensureSchema();
+    const itemCode = String(req.query.itemCode || '').trim();
+    if (!itemCode) return res.status(400).json({ error: 'itemCode is required' });
+    return res.json(await _imsTradingLots(itemCode));
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+// Trading Profit & Loss — every Active Trading Outward in the date range with
+// its sale rate, the lot it came out of and that lot's purchase rate. Rows
+// missing either rate are listed but left out of the totals.
+app.get('/api/ims/trading/pnl', requireAuth, async (req, res) => {
+  try {
+    await ensureSchema();
+    const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+    const params = [];
+    let where = `t.direction='OUT' AND COALESCE(t.status,'Active') <> 'Cancelled' AND i.category='Trading'`;
+    if (isDate(req.query.from)) { params.push(String(req.query.from)); where += ` AND t.txn_date >= $${params.length}`; }
+    if (isDate(req.query.to))   { params.push(String(req.query.to));   where += ` AND t.txn_date <= $${params.length}`; }
+    const rows = await q(
+      `SELECT t.id, t.txn_date AS date, t.item_code AS itemCode, t.item_name AS itemName, t.size, t.quantity, t.uom, t.remarks, t.source,
+              t.rate AS saleRate, t.cost_rate AS costRate, t.lot_id AS lotId,
+              (SELECT lt.txn_date FROM ims_transactions lt WHERE lt.id = t.lot_id) AS lotDate,
+              (SELECT lt.vendor FROM ims_transactions lt WHERE lt.id = t.lot_id) AS lotVendor
+         FROM ims_transactions t JOIN ims_items i ON i.item_code = t.item_code
+        WHERE ${where} ORDER BY t.txn_date DESC, t.created_at DESC LIMIT 5000`, params);
+    for (const r of rows) {
+      r.date = _imsDayKey(r.date);
+      r.lotDate = r.lotDate ? _imsDayKey(r.lotDate) : '';
+      r.quantity = Number(r.quantity) || 0;
+      r.saleRate = r.saleRate == null ? null : Number(r.saleRate);
+      r.costRate = r.costRate == null ? null : Number(r.costRate);
+      r.pnl = r.saleRate != null && r.costRate != null ? Math.round((r.saleRate - r.costRate) * r.quantity * 100) / 100 : null;
+    }
+    return res.json(rows);
+  } catch (err) { return res.status(500).json({ error: err.message }); }
 });
 
 // GET /api/ims/physical-stock/list — audit log of every physical-stock count
