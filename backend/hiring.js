@@ -530,7 +530,7 @@ function mountHiring(app, ctx) {
         me.all = me.staff || me.mgmt;
         // The owner, or anyone holding the Admin role — exit records may be
         // deleted by an Admin (27 Nov 2026: "exit mai delete krne ka option
-        // bhi do admin ko"). Requests and candidates stay owner-only.
+        // bhi do admin ko"); job requests + candidates too since 17 Dec 2026.
         me.admin = typeof isAdminRole === 'function' ? !!isAdminRole(user) : !!user.isSuperAdmin;
         if (need === 'manager' && !me.manager) return res.status(403).json({ error: 'Only an Admin (or someone given Hiring FMS (admin) in Users → Access) can change these settings' });
         if (need === 'hr' && !me.staff) return res.status(403).json({ error: 'Only HR can do this' });
@@ -604,7 +604,7 @@ function mountHiring(app, ctx) {
       edit: (me.staff || own) && R_OPEN.includes(r.status),
       status: me.staff,
       cancel: own && r.status === RS.OPEN,
-      del: !!me.user.isSuperAdmin,
+      del: !!me.admin,
     };
   }
 
@@ -626,7 +626,7 @@ function mountHiring(app, ctx) {
       joined: me.staff && c.status === C.ACCEPTED,
       edit: me.staff || (own && C_HIRING.includes(c.status)),
       drop: me.staff && !C_CLOSED.includes(c.status) && c.status !== C.JOINED,
-      del: !!me.user.isSuperAdmin,
+      del: !!me.admin,
     };
   }
 
@@ -974,7 +974,7 @@ function mountHiring(app, ctx) {
 
   app.delete('/api/hiring/requests/:id', requireAuth, route(null, async (req) => {
     const { r } = await loadReq(req.params.id, req.hire);
-    if (!reqRights(r, req.hire).del) bad('Only the owner account can delete a job request');
+    if (!reqRights(r, req.hire).del) bad('Only an Admin can delete a job request');
     const cands = await q('SELECT id FROM hire_candidates WHERE request_id = $1', [r.id]);
     for (const c of cands) {
       await q('DELETE FROM hire_log WHERE ref_id = $1', [c.id]);
@@ -1549,7 +1549,7 @@ function mountHiring(app, ctx) {
 
   app.delete('/api/hiring/candidates/:id', requireAuth, route(null, async (req) => {
     const { c, r } = await loadCand(req.params.id, req.hire);
-    if (!candRights(c, r, req.hire).del) bad('Only the owner account can delete a candidate');
+    if (!candRights(c, r, req.hire).del) bad('Only an Admin can delete a candidate');
     await q('DELETE FROM hire_log WHERE ref_id = $1', [c.id]);
     await q('DELETE FROM hire_candidates WHERE id = $1', [c.id]);
     fs.promises.rm(path.join(UPLOAD_ROOT, c.id), { recursive: true, force: true }).catch(() => {});
