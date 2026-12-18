@@ -203,9 +203,11 @@ window.Pages['hr-employees'] = (() => {
       ${H.field('hre-email', 'Email', e.email || '', { type: 'email' })}
       ${H.field('hre-phone', 'Contact No', e.phone || '')}
       ${H.select('hre-user_id', 'Login Account', e.user_id || '',
-        (_users || []).map((u) => ({ value: u.id, label: `${u.name}${u.email ? ' (' + u.email + ')' : ''}` })),
+        (isNew ? [{ value: '__new__', label: '+ Create a new login (uses the email above)' }] : [])
+          .concat((_users || []).map((u) => ({ value: u.id, label: `${u.name}${u.email ? ' (' + u.email + ')' : ''}` }))),
         { placeholder: '— Not linked —',
-          hint: 'The ERP login this person uses. Their leave balance, payslips and attendance are read through this link.' })}
+          hint: isNew ? 'Pick “+ Create a new login” to make their ERP login now (password India@123, changed at first sign-in) — no need to add them again under Users.'
+            : 'The ERP login this person uses. Their leave balance, payslips and attendance are read through this link.' })}
 
       ${H.sectionTitle('Job')}
       ${H.field('hre-designation', 'Designation', e.designation || '')}
@@ -263,9 +265,12 @@ window.Pages['hr-employees'] = (() => {
         if (!payload.name.trim()) { H.toast('Employee name is required', 'error'); throw new Error('validation'); }
         if (isNew) payload.id = H.val('hre-id').trim();
         else payload.id = e.id;
-        await (isNew ? H.post('/api/hr/employees', payload) : H.patch('/api/hr/employees', payload));
+        if (payload.user_id === '__new__' && !payload.email.trim()) { H.toast('Give an email to create the login', 'error'); throw new Error('validation'); }
+        const saved = await (isNew ? H.post('/api/hr/employees', payload) : H.patch('/api/hr/employees', payload));
+        if (saved && saved.login) _users = null; // the new login shows up in the dropdown next time
         H.closeModal('hre-form');
-        H.toast(isNew ? 'Employee added' : 'Employee updated');
+        H.toast(!isNew ? 'Employee updated'
+          : saved && saved.login ? `Employee added · login ${saved.login.existing ? 'linked' : 'created'} (${saved.login.id})` : 'Employee added');
         await load();
         render();
       },

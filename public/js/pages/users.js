@@ -468,7 +468,12 @@ window.Pages.users = (() => {
       _pictureChanged = false;
       await loadData();
       renderPage();
-      Utils.showToast(_editingUser ? 'User updated' : 'User added');
+      const emp = !_editingUser && result.employee;
+      Utils.showToast(_editingUser ? 'User updated'
+        : emp && emp.error ? `User added — HR employee not made: ${emp.error}`
+        : emp && emp.created ? `User added · HR employee ${emp.id} created`
+        : emp && emp.linked ? `User added · linked to HR employee ${emp.id}`
+        : 'User added', emp && emp.error ? 'error' : undefined);
     } catch (e) {
       _saving = false;
       renderModal();
@@ -1282,6 +1287,14 @@ window.Pages.users = (() => {
               ${passwordField}
             </div>
 
+            ${isEdit ? '' : `
+            <!-- 18 Dec 2026: one entry makes both the login and the HR employee -->
+            <label class="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer">
+              <input type="checkbox" id="um-add-emp" ${_form.addEmployee !== false ? 'checked' : ''} class="mt-0.5" />
+              <span class="text-[12.5px] text-slate-700">Also add to HR → Employees
+                <span class="block text-[10.5px] text-slate-400">Creates their employee record (code from the branch) linked to this login — or links the one already there with the same email/name</span></span>
+            </label>`}
+
             <!-- Roles -->
             <div>
               <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Roles</div>
@@ -1377,6 +1390,8 @@ window.Pages.users = (() => {
         _form.department = e.target.value;
       }
     });
+
+    document.getElementById('um-add-emp')?.addEventListener('change', e => { _form.addEmployee = e.target.checked; });
 
     document.getElementById('um-branch')?.addEventListener('change', e => {
       _form.branch = e.target.value;

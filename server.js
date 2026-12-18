@@ -6017,6 +6017,28 @@ function defaultPermissionsFor(roles) {
   return { pages: DEFAULT_USER_PAGES, features: {} };
 }
 
+/* 18 Dec 2026: HR → Employees "+ Create a new login" lands here (handed to the
+   HR module as ctx.createLogin). A plain User login with the default page set
+   and no password — they sign in with DEFAULT_PASSWORD and must change it. A
+   login already on that email is linked instead of making a second one. */
+async function createLoginForEmployee(p) {
+  const email = String(p.email || '').trim().toLowerCase();
+  const name = String(p.name || '').trim();
+  if (!email || !name) throw new Error('Name and email are needed for a login');
+  if (isSuperAdminEmail(email)) throw new Error(RESERVED_EMAIL_MSG);
+  await ensureSchema();
+  const ex = await q('SELECT id FROM users WHERE LOWER(email) = $1 ORDER BY active DESC LIMIT 1', [email]);
+  if (ex.length) return { id: ex[0].id, existing: true };
+  const roles = ['User'];
+  const perms = defaultPermissionsFor(roles);
+  const dept = await canonicalDept(p.department);
+  const id = await withSeqId('users', 'U', 3, (newId) =>
+    pool.query('INSERT INTO users (id,name,email,phone,department,branch,roles,active,password_hash,permissions,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,1,NULL,$8,NOW())',
+      [newId, name, email, String(p.phone || ''), dept, String(p.branch || ''), roles.join(','), JSON.stringify(perms)]));
+  syncUsers_gs().catch(() => {});
+  return { id, created: true };
+}
+
 app.post('/api/users', requireAuth, requireUsersPage, async (req, res) => {
   const body = req.body;
   if (Array.isArray(body.bulk)) {
@@ -6112,8 +6134,15 @@ app.post('/api/users', requireAuth, requireUsersPage, async (req, res) => {
     const result = await q('SELECT * FROM users WHERE id = $1', [id]);
     syncUsers_gs().catch(()=>{});
     if (body.notifEmail !== undefined) await saveNotifEmail(id, body.notifEmail);
+    // 18 Dec 2026: the HR employee record comes with the login (ticked by
+    // default in Add User), so HR does not add the same person again.
+    let employee = null;
+    if (body.addEmployee !== false) {
+      try { employee = await hrms.employeeForLogin({ id, name: body.name, email: body.email, phone: body.phone, department: dept, branch: body.branch }); }
+      catch (e) { console.error('[users] HR employee for new login failed:', e.message); employee = { error: e.message }; }
+    }
     const { password_hash, ...created } = result[0];
-    return res.status(201).json({ ...created, permissions: parsePermissions(created.permissions) });
+    return res.status(201).json({ ...created, permissions: parsePermissions(created.permissions), employee });
   } catch(e) {
     console.error('POST /api/users error:', e.message);
     return res.status(500).json({ error: e.message || 'Failed to create user' });
@@ -7057,6 +7086,8 @@ const hrms = mountHrms(app, {
   // file's canonicaliser and the departments master behind it, rather than
   // keeping the sheet's casing. See the block above canonicalDept.
   canonicalDept, listDepartments,
+  // HR → Add Employee can make the ERP login too. See createLoginForEmployee.
+  createLogin: createLoginForEmployee,
 });
 
 // ── Bulk Email routes ─────────────────────────────────────────────────────────

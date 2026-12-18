@@ -1557,7 +1557,39 @@ function mountHrms(app, ctx) {
 
   // Handed back to server.js so its own leave route can share the balance
   // logic above rather than growing a second, divergent copy.
-  return { applyLeaveDecision, hrReady };
+  return { applyLeaveDecision, hrReady, employeeForLogin };
+
+  /* 18 Dec 2026 ("user mai alg se add krna pad rha hai and add emp alg se"):
+     a new login on the Users page brings its HR employee record with it, so
+     nobody types the same person twice. An unlinked HR row for the same person
+     (added in HR first — same email, or else same name) is linked rather than
+     duplicated; otherwise a new row is made with a branch code (MUM031). */
+  async function employeeForLogin(u) {
+    if (ctx.ensureSchema) await ctx.ensureSchema();
+    await seedReferenceData();
+    const email = String(u.email || '').trim().toLowerCase();
+    const name = String(u.name || '').trim();
+    if (!u.id || !name) return null;
+    const linked = await q(`SELECT id FROM hr_employees WHERE user_id = $1`, [u.id]);
+    if (linked.length) return { id: linked[0].id, linked: true };
+    const same = await q(
+      `SELECT id FROM hr_employees WHERE (user_id IS NULL OR user_id = '')
+         AND ((email <> '' AND LOWER(email) = $1) OR LOWER(TRIM(name)) = $2)`,
+      [email, name.toLowerCase()]);
+    if (same.length === 1) {
+      await pool.query(`UPDATE hr_employees SET user_id = $1 WHERE id = $2`, [u.id, same[0].id]);
+      return { id: same[0].id, linked: true };
+    }
+    const id = await nextCode('hr_employees', 'id', branchPrefix(u.branch), 3);
+    await pool.query(
+      `INSERT INTO hr_employees (id, user_id, name, email, phone, department, branch, doj, status, emp_type)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active','Staff')`,
+      [id, u.id, name, email, String(u.phone || ''), await canonicalDept(u.department), String(u.branch || ''),
+        isoDate(u.doj) || new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)]);
+    const year = new Date().getFullYear();
+    for (const t of await leaveTypes()) await ensureBalance(id, year, t.code);
+    return { id, created: true };
+  }
 
   /* ===================================================================
      Employee master
@@ -1818,6 +1850,16 @@ function mountHrms(app, ctx) {
         // Department goes in spelled the way the departments master spells it, so
         // the HR list and every other page agree — see canonicalDept in server.js.
         const dept = await canonicalDept(b.department);
+        // 18 Dec 2026: "+ Create a new login" in the form makes the ERP login
+        // here too (or links the login already on that email), so HR does not
+        // have to add the same person again on the Users page.
+        let newLogin = null;
+        if (b.user_id === '__new__') {
+          if (!ctx.createLogin) return res.status(400).json({ error: 'Login cannot be created from here' });
+          if (!String(b.email || '').trim()) return res.status(400).json({ error: 'Give an email to create the login' });
+          newLogin = await ctx.createLogin({ name: String(b.name).trim(), email: b.email, phone: b.phone, department: dept, branch: b.branch }, req.session && req.session.user);
+          b.user_id = newLogin.id;
+        }
         const vals = EMP_FIELDS.map((f) => {
           const v = b[f];
           if (f === 'department') return dept;
@@ -1834,7 +1876,7 @@ function mountHrms(app, ctx) {
         // shows real entitlements instead of a row of zeros.
         const year = new Date().getFullYear();
         for (const t of await leaveTypes()) await ensureBalance(id, year, t.code);
-        res.json({ success: true, id });
+        res.json({ success: true, id, login: newLogin });
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 
