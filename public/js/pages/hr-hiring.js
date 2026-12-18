@@ -857,7 +857,7 @@ window.Pages['hr-hiring'] = (() => {
     root.querySelectorAll('[data-ck-link]').forEach((b) => b.addEventListener('click', () => {
       const key = b.getAttribute('data-ck-link');
       const opts = key === 'employee'
-        ? (D.employees || []).map((e) => ({ value: e.id, label: `${e.id} · ${e.name}${e.designation ? ' · ' + e.designation : ''}` }))
+        ? (D.employees || []).filter((e) => !e.left).map((e) => ({ value: e.id, label: `${e.id} · ${e.name}${e.designation ? ' · ' + e.designation : ''}` }))
         : userOptions();
       const guess = key === 'employee' ? (D.employees || []).find((e) => e.name.toLowerCase() === c.name.toLowerCase())?.id
         : key === 'login' ? D.users.find((u) => u.name.toLowerCase() === c.name.toLowerCase())?.id : '';
@@ -958,7 +958,7 @@ window.Pages['hr-hiring'] = (() => {
       id: 'hh-xf', width: 640, title: self ? 'Submit My Notice' : 'Record an Exit',
       subtitle: self ? `${D.self.name} · goes to HR` : 'Starts the exit formality',
       bodyHTML: H.grid(
-        (self ? '' : H.select('xf-emp', 'Employee', '', emps.map((e) => ({ value: e.id, label: `${e.name} · ${e.id}${e.department ? ' · ' + e.department : ''}` })), { required: true, placeholder: 'Choose…', span: 2 }))
+        (self ? '' : H.select('xf-emp', 'Employee', '', emps.map((e) => ({ value: e.id, label: `${e.name} · ${e.id}${e.department ? ' · ' + e.department : ''}${e.left ? ` · already left${e.dol ? ' ' + H.fmtDate(e.dol) : ''} (Inactive in HR)` : ''}` })), { required: true, placeholder: 'Choose…', span: 2 }))
         + H.select('xf-type', 'Type', 'Resignation', self ? ['Resignation', 'Retirement'] : D.lists.EXIT_TYPES)
         + H.field('xf-notice', 'Notice date', H.todayISO(), { type: 'date' })
         + H.field('xf-lwd', self ? 'Proposed last working day' : 'Last working day (if known)', '', { type: 'date' })
@@ -967,6 +967,12 @@ window.Pages['hr-hiring'] = (() => {
         + fileInput('xf-doc', self ? 'Resignation letter (optional)' : 'Notice / resignation letter (optional)', ACCEPT_ANY),
       ),
       confirmText: 'Submit',
+      // An ex-employee picked from the list brings their HR leaving date along.
+      onOpen: () => document.getElementById('xf-emp')?.addEventListener('change', (ev) => {
+        const e = emps.find((x) => x.id === ev.target.value);
+        const lwd = document.getElementById('xf-lwd');
+        if (e && e.left && e.dol && lwd && !lwd.value) lwd.value = e.dol;
+      }),
       onConfirm: async () => {
         const body = { self: !!self, employee_id: self ? undefined : H.val('xf-emp'), exit_type: H.val('xf-type'), notice_date: H.val('xf-notice'),
           last_working_day: H.val('xf-lwd'), reason: H.val('xf-reason').trim() };

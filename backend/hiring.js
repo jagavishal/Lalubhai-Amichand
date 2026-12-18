@@ -813,8 +813,16 @@ function mountHiring(app, ctx) {
     const self = (await q(`SELECT id, name, designation, department FROM hr_employees WHERE user_id = $1 AND status = 'Active'`, [me.user.id]).catch(() => []))[0];
     out.self = self || null;
     if (me.staff) {
-      out.employees = (await q(`SELECT id, user_id, name, email, designation, department, branch, reporting_to FROM hr_employees WHERE status = 'Active' ORDER BY name`))
-        .map((e) => ({ id: e.id, user_id: e.user_id || null, name: e.name, email: e.email || '', designation: e.designation || '', department: e.department || '', branch: e.branch || '', reporting_to: e.reporting_to || '' }));
+      // 18 Dec 2026: leavers already marked Inactive in HR (e.g. Shubham, left
+      // 25 Aug) still need their exit run here, so an Inactive employee whose
+      // exit was never completed in this FMS rides along as `left`.
+      out.employees = (await q(
+        `SELECT id, user_id, name, email, designation, department, branch, reporting_to, status, dol FROM hr_employees e
+          WHERE status = 'Active'
+             OR NOT EXISTS (SELECT 1 FROM hire_exits x WHERE x.employee_id = e.id AND x.status = $1)
+          ORDER BY name`, [X.DONE]))
+        .map((e) => ({ id: e.id, user_id: e.user_id || null, name: e.name, email: e.email || '', designation: e.designation || '', department: e.department || '', branch: e.branch || '', reporting_to: e.reporting_to || '',
+          left: e.status !== 'Active', dol: dstr(e.dol) || '' }));
     }
     if (me.manager) {
       out.settings = { hr: me.cfg.hr, mgmt: me.cfg.mgmt, dues: me.cfg.dues, duesApprover: me.cfg.duesApprover, inquiry: me.cfg.inquiry, cc: me.cfg.cc, set: me.cfg.set, interviewers: me.cfg.interviewers };
