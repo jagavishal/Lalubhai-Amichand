@@ -328,6 +328,11 @@ window.TaskForms = (function () {
         <label class="label">REMARKS</label>
         <input type="text" id="tfc-remarks" class="input" placeholder="Any remarks..." value="${esc(v.remarks || '')}" />
       </div>
+      ${edit ? '' : `<label style="display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;cursor:pointer;">
+        <input type="checkbox" id="tfc-approval" style="margin-top:2px;" />
+        <span style="font-size:13px;color:#1e293b;font-weight:600;">Approval Method
+          <span style="display:block;font-size:11.5px;color:#92400e;font-weight:400;">When the doer marks it done you get an email and it waits on your Dashboard — it is finally complete only after you approve.</span></span>
+      </label>`}
       <p id="tfc-err" style="color:#dc2626;font-size:12px;display:none;margin:0;"></p>`,
       `<button type="button" data-tf-close class="btn-secondary">Close</button>
        <button type="button" id="tfc-save" class="btn-primary">${edit ? 'Save Changes' : 'Generate Tasks'}</button>`,
@@ -374,6 +379,7 @@ window.TaskForms = (function () {
             startDate: q('#tfc-start').value || Utils.todayISO(),
             endDate: q('#tfc-end').value || null,
             remarks: q('#tfc-remarks').value.trim(),
+            needsApproval: !!q('#tfc-approval')?.checked,
           }),
         });
         close();

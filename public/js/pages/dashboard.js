@@ -279,6 +279,50 @@ window.Pages.dashboard = (function () {
     };
   }
 
+  /* Checklist Approval Method (18 Dec 2026): checklist tasks the doer has
+     marked done that wait for THIS person's approval. Approve = finally
+     complete; Send back = pending again for the doer, with the reason mailed. */
+  async function _paintChecklistApprovals() {
+    const box = document.getElementById('db-chk-approvals');
+    if (!box) return;
+    const list = await Utils.apiFetch('/api/checklist-approvals').catch(() => null);
+    if (!Array.isArray(list) || !list.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const esc = Utils.esc;
+    const day = (iso) => (iso ? new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—');
+    const when = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
+    box.style.display = '';
+    box.innerHTML = `
+      <div class="card" style="padding:14px 18px;border-left:3px solid #d97706;margin-bottom:14px;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--text-secondary);margin-bottom:8px;">✅ Checklist approvals waiting for you (${list.length})</div>
+        ${list.map((a) => `
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--border-base);">
+            <div style="flex:1;min-width:220px;">
+              <div style="font-size:13.5px;font-weight:600;color:var(--text-primary);">${esc(a.task)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">${esc(a.doer)} · task date ${day(a.dueDate)} · done ${esc(when(a.submittedAt))}${a.mine ? '' : ` · approver ${esc(a.approverName || '—')}`}${a.remarks ? ' · ' + esc(a.remarks) : ''}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="pill-act pill-done" data-ca-ok="${esc(a.id)}">Approve</button>
+              <button class="pill-act pill-deny" data-ca-back="${esc(a.id)}">Send back</button>
+            </div>
+          </div>`).join('')}
+      </div>`;
+    const decide = async (id, action, note) => {
+      try {
+        await Utils.apiFetch('/api/checklist-approvals/decide', { method: 'POST', body: JSON.stringify({ id, action, note }) });
+        Utils.showToast(action === 'approve' ? 'Approved — task complete' : 'Sent back to the doer');
+        _paintChecklistApprovals();
+        _refresh(isAdmin(window.currentUser)).catch(() => {});
+      } catch (e) { Utils.showToast(e.message || 'Failed', 'error'); }
+    };
+    box.querySelectorAll('[data-ca-ok]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; decide(b.dataset.caOk, 'approve'); }));
+    box.querySelectorAll('[data-ca-back]').forEach((b) => b.addEventListener('click', async () => {
+      const note = await Utils.showPrompt('Why is it sent back? The doer gets this by email.', { title: 'Send back', placeholder: 'Reason…', confirmText: 'Send back' });
+      if (note == null) return;
+      if (!String(note).trim()) { Utils.showToast('Write the reason', 'error'); return; }
+      decide(b.dataset.caBack, 'reject', String(note).trim());
+    }));
+  }
+
   /* Announcements on everyone's Dashboard (Saloni, 20 Nov 2026: "employees
      ko announcement dikhna chahiye — button ke andar nahi"). The latest
      three; the Announcements page (no longer on the menu) has them all. */
@@ -612,6 +656,7 @@ window.Pages.dashboard = (function () {
     window.Festival?.mount(document.getElementById('db-wrap'));
     _watchStrips();
     _paintAnnouncements();
+    _paintChecklistApprovals();
     _paintShipTarget();
     window.WishWall?.paint(document.getElementById('db-wishwall'));
     _paintTrivia();
@@ -902,6 +947,7 @@ window.Pages.dashboard = (function () {
              after the shell renders; stays empty (and invisible) when nobody is out. -->
         <!-- One block instead of four stacked full-width strips: shipment
              target on the left, trivia + on-leave beside it (_layoutStrips). -->
+        <div id="db-chk-approvals" style="display:none;"></div>
         <div id="db-strips" style="display:none;">
           <div id="db-announce" style="display:none;"></div>
           <div id="db-wishwall" style="display:none;"></div>
@@ -1305,6 +1351,10 @@ window.Pages.dashboard = (function () {
         const due = new Date(t.date); due.setHours(0, 0, 0, 0);
         const days = Math.round((due - today) / 86400000);
         actionHTML = `<span style="color:#7c3aed;font-weight:600;font-size:11.5px;white-space:nowrap;">In ${days} day${days === 1 ? '' : 's'}</span>`;
+      } else if (t.status === 'approval_pending') {
+        // Checklist Approval Method: done by the doer, waiting on the approver.
+        actionHTML = `<span style="color:#d97706;font-weight:600;font-size:11.5px;white-space:nowrap;">⏳ Awaiting approval</span>
+          <button class="pill-act pill-deny" data-action="reopen" data-id="${t.id}" title="Take it back from the approver">Withdraw</button>`;
       } else if (t.status === 'done') {
         actionHTML = `<span style="color:#059669;font-weight:600;font-size:11.5px;">✓ Completed</span>
           <button class="pill-act pill-deny" data-action="reopen" data-id="${t.id}">Reopen</button>`;
@@ -2223,10 +2273,15 @@ window.Pages.dashboard = (function () {
           body: JSON.stringify({ id: task.id, status: 'done' }),
         });
       } else if (task.type === 'Checklist') {
-        await Utils.apiFetch('/api/checklist-completions', {
+        const r = await Utils.apiFetch('/api/checklist-completions', {
           method: 'POST',
           body: JSON.stringify({ masterId: task.id, doer: window.currentUser?.name }),
         });
+        if (r?.pendingApproval) {
+          Utils.showToast('Sent for approval — it is complete once approved');
+          await _refresh(admin);
+          return;
+        }
       } else if (task.type === 'FMS') {
         // FMS needs delay-reason/extra-field input, so it opens the shared modal
         // instead of completing in place — the modal's own save flow refreshes

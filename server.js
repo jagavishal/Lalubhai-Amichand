@@ -268,6 +268,12 @@ const SCHEMA = [
   `ALTER TABLE masters ADD COLUMN IF NOT EXISTS end_date DATE DEFAULT NULL`,
   `ALTER TABLE masters ADD COLUMN IF NOT EXISTS remarks TEXT DEFAULT NULL`,
   `ALTER TABLE masters ADD COLUMN IF NOT EXISTS department VARCHAR(128) DEFAULT ''`,
+  // Checklist Approval Method (18 Dec 2026): a flagged occurrence is only
+  // finally done once approver_id approves it — see /api/checklist-approvals.
+  `ALTER TABLE masters ADD COLUMN IF NOT EXISTS needs_approval SMALLINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE masters ADD COLUMN IF NOT EXISTS approver_id VARCHAR(16) DEFAULT NULL`,
+  `CREATE TABLE IF NOT EXISTS checklist_approvals (id VARCHAR(16) PRIMARY KEY, master_id VARCHAR(16) NOT NULL, doer VARCHAR(255) DEFAULT '', approver_id VARCHAR(16) DEFAULT NULL, submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, submit_date DATE NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending', decided_by VARCHAR(255) DEFAULT '', decided_at DATETIME DEFAULT NULL, note TEXT DEFAULT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE INDEX idx_ca_master ON checklist_approvals (master_id)`,
   // /api/masters?due= (All Tasks) only reads occurrences dated up to today.
   `CREATE INDEX idx_masters_start_date ON masters (start_date)`,
   `CREATE TABLE IF NOT EXISTS holidays (id VARCHAR(16) PRIMARY KEY, date DATE NOT NULL, name VARCHAR(255) NOT NULL, type VARCHAR(64) DEFAULT '') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -1009,7 +1015,7 @@ async function readStoreDb() {
 
 async function _loadStoreDb() {
   await ensureSchema();
-  const [users, delegations, masters, holidays, profileRows, completedMasters, leaveDays] = await Promise.all([
+  const [users, delegations, masters, holidays, profileRows, completedMasters, leaveDays, awaitingRows] = await Promise.all([
     // No `picture`: the avatars are base64 blobs, and nothing that reads the
     // store needs them — leaving them out is most of the payload.
     q('SELECT id, name, email, phone, department, branch, roles, active, permissions, created_at FROM users ORDER BY id ASC'),
@@ -1024,6 +1030,8 @@ async function _loadStoreDb() {
     // Approved leave per doer — see getLeaveDayContext. Occurrences dated inside
     // it are "on leave", not pending, for the dashboard and MIS.
     getLeaveDayContext(),
+    // Done by the doer, waiting on the approver (Checklist Approval Method).
+    q(`SELECT DISTINCT master_id FROM checklist_approvals WHERE status = 'pending'`).catch(() => []),
   ]);
   const profile = profileRows[0] ? { userId:profileRows[0].user_id, notificationEmail:profileRows[0].notification_email||'' } : { userId:null, notificationEmail:'' };
   return {
@@ -1033,6 +1041,7 @@ async function _loadStoreDb() {
     holidays: holidays.map(r => ({ id:r.id, date:toDateStr(r.date), name:r.name, type:r.type||'' })),
     approvals:{ tasks:[], transfers:[], leaves:[] }, profile,
     completedMasterIds: completedMasters.map(r => r.master_id),
+    awaitingMasterIds: awaitingRows.map(r => r.master_id),
     leaveDays,
   };
 }
@@ -1107,6 +1116,7 @@ function computeDashboard(store, filter='all', doerFilter='') {
   }
   if (filter==='all'||filter==='checklist') {
     const doneIds = new Set(store.completedMasterIds || []);
+    const awaitingIds = new Set(store.awaitingMasterIds || []);
     (store.masters||[]).forEach(m => {
       if (!matchesDoer(m.assignedTo)) return;
       // Dated inside the doer's approved leave and not done: nobody was there to
@@ -1124,9 +1134,12 @@ function computeDashboard(store, filter='all', doerFilter='') {
         if (due <= upcomingEnd) upcomingTasks.push({ id:m.id, doerId:m.doerId||null, type:'Checklist', description:m.task, doer:m.assignedTo, department:m.department||'', frequency:m.frequency||'', date:dateStr, client:'-', overdue:false, status:'pending', upcoming:true, remarks:m.remarks||'', createdAt:m.createdAt||m.created_at });
         return;
       }
-      const isOverdue = m.startDate ? due < now : false;
+      // Done by the doer but not yet approved: still not finally complete, so
+      // it stays in pending — shown as "Awaiting approval", never as overdue.
+      const awaiting = awaitingIds.has(m.id);
+      const isOverdue = !awaiting && m.startDate ? due < now : false;
       pending++;
-      items.push({ id:m.id, doerId:m.doerId||null, type:'Checklist', description:m.task, doer:m.assignedTo, department:m.department||'', frequency:m.frequency||'', date:dateStr, client:'-', overdue:isOverdue, status:'pending', remarks:m.remarks||'', createdAt:m.createdAt||m.created_at });
+      items.push({ id:m.id, doerId:m.doerId||null, type:'Checklist', description:m.task, doer:m.assignedTo, department:m.department||'', frequency:m.frequency||'', date:dateStr, client:'-', overdue:isOverdue, status: awaiting ? 'approval_pending' : 'pending', remarks:m.remarks||'', createdAt:m.createdAt||m.created_at });
     });
   }
   upcomingTasks.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
@@ -5106,12 +5119,17 @@ app.get('/api/masters', requireAuth, async (req, res) => {
   }
   const { rows } = await pool.query(`SELECT * FROM masters${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC`, params);
   const leaveCtx = await getLeaveDayContext();
+  const awaitingIds = new Set((await q(`SELECT DISTINCT master_id FROM checklist_approvals WHERE status = 'pending'`).catch(() => [])).map(r => r.master_id));
+  const approverNames = new Map((await q('SELECT id, name FROM users').catch(() => [])).map(u => [u.id, u.name]));
   // onLeave: the leave type when the doer's approved full-day leave covers this
   // occurrence's date — All Tasks shows it as "On Leave" instead of pending.
+  // needsApproval / awaitingApproval: Checklist Approval Method (18 Dec 2026).
   let mapped = rows.map(r => {
     const startDate = toDateStr(r.start_date);
     const onLeave = leaveOn(leaveCtx, r.assigned_to, startDate);
-    return { id:r.id, task:r.task, assignedTo:r.assigned_to||'', department:r.department||'', frequency:r.frequency, startDate, endDate:toDateStr(r.end_date), remarks:r.remarks||'', createdAt:toIso(r.created_at), ...(onLeave ? { onLeave } : {}) };
+    return { id:r.id, task:r.task, assignedTo:r.assigned_to||'', department:r.department||'', frequency:r.frequency, startDate, endDate:toDateStr(r.end_date), remarks:r.remarks||'', createdAt:toIso(r.created_at), ...(onLeave ? { onLeave } : {}),
+      ...(Number(r.needs_approval) ? { needsApproval: true, approverId: r.approver_id || null, approverName: approverNames.get(r.approver_id) || '' } : {}),
+      ...(awaitingIds.has(r.id) ? { awaitingApproval: true } : {}) };
   });
   if (isHOD) {
     // Department subquery keys off the HOD's own id, never a cached session string.
@@ -5572,8 +5590,8 @@ async function _extendChecklistSeries(only) {
   await ensureSchema();
   const norm = (s) => String(s || '').trim().toLowerCase();
   const rows = only
-    ? await q('SELECT id, task, assigned_to, frequency, start_date, end_date, remarks, department FROM masters WHERE start_date IS NOT NULL AND LOWER(TRIM(assigned_to)) = $1 AND LOWER(TRIM(task)) = $2', [norm(only.assignedTo), norm(only.task)])
-    : await q('SELECT id, task, assigned_to, frequency, start_date, end_date, remarks, department FROM masters WHERE start_date IS NOT NULL');
+    ? await q('SELECT id, task, assigned_to, frequency, start_date, end_date, remarks, department, needs_approval, approver_id FROM masters WHERE start_date IS NOT NULL AND LOWER(TRIM(assigned_to)) = $1 AND LOWER(TRIM(task)) = $2', [norm(only.assignedTo), norm(only.task)])
+    : await q('SELECT id, task, assigned_to, frequency, start_date, end_date, remarks, department, needs_approval, approver_id FROM masters WHERE start_date IS NOT NULL');
   if (!rows.length) return { created: 0, seriesCount: 0 };
   const done = new Set((await q('SELECT DISTINCT master_id FROM checklist_completions')).map(r => r.master_id));
   const [workCtx, leaveCtx] = await Promise.all([getWorkingDayContext(), getLeaveDayContext()]);
@@ -5617,8 +5635,9 @@ async function _extendChecklistSeries(only) {
     const dates = skipNonWorkingDays(raw, freq, workCtx, last.assigned_to).filter(d => d > last.date && !have.has(d));
     for (const date of dates) {
       const id = 'CHK' + base + created.toString(36).padStart(4, '0').toUpperCase();
-      await pool.query('INSERT INTO masters (id,task,assigned_to,frequency,start_date,end_date,remarks,department,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())',
-        [id, last.task, last.assigned_to, last.frequency, date, null, last.remarks || '', last.department || '']);
+      // The Approval Method rides along from the series' latest occurrence.
+      await pool.query('INSERT INTO masters (id,task,assigned_to,frequency,start_date,end_date,remarks,department,needs_approval,approver_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())',
+        [id, last.task, last.assigned_to, last.frequency, date, null, last.remarks || '', last.department || '', Number(last.needs_approval) ? 1 : 0, Number(last.needs_approval) ? (last.approver_id || null) : null]);
       created++;
     }
     if (dates.length) seriesCount++;
@@ -5663,8 +5682,10 @@ app.post('/api/masters', requireAuth, async (req, res) => {
       return res.status(201).json({ success:true, id: ids[0], count: ids.length });
     }
     await ensureSchema();
+    // Approval Method: every occurrence waits for the creator's approval once done.
+    const approverId = body.needsApproval ? (req.session?.user?.id || null) : null;
     for (let i = 0; i < dates.length; i++) {
-      await pool.query('INSERT INTO masters (id,task,assigned_to,frequency,start_date,end_date,remarks,department,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())', [ids[i], task, assignedTo, frequency, dates[i], null, remarks, department]);
+      await pool.query('INSERT INTO masters (id,task,assigned_to,frequency,start_date,end_date,remarks,department,needs_approval,approver_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())', [ids[i], task, assignedTo, frequency, dates[i], null, remarks, department, approverId ? 1 : 0, approverId]);
     }
     // A series started inside the doer's approved leave: move those occurrences now.
     await shiftLeaveDayTasks().catch((e) => console.error('[leave-shift]', e.message));
@@ -5800,13 +5821,27 @@ app.post('/api/checklist-completions', requireAuth, async (req, res) => {
     if (!USE_DB) return res.json({ success:true });
     await ensureSchema();
     const sessUser = req.session?.user;
-    const [master] = await q('SELECT assigned_to, task FROM masters WHERE id = $1', [masterId]);
+    const [master] = await q('SELECT assigned_to, task, start_date, needs_approval, approver_id FROM masters WHERE id = $1', [masterId]);
     if (!master) return res.status(404).json({ error:'Checklist task not found' });
     if (!canWriteMaster(sessUser, master)) return res.status(403).json(FORBIDDEN);
     // Who completed it is the signed-in user, not whatever the request claimed —
     // `doer` used to be taken straight off the body, so a completion could be
     // filed under anybody's name.
     const doer = sessUser?.name || '';
+    // Approval Method (18 Dec 2026): the doer's Done only sends it for approval;
+    // the completion row is written when the approver approves. The approver
+    // marking their own task done needs nobody's approval.
+    if (Number(master.needs_approval) && master.approver_id && master.approver_id !== sessUser?.id) {
+      if ((await q('SELECT 1 FROM checklist_completions WHERE master_id = $1 LIMIT 1', [masterId])).length) return res.json({ success:true });
+      if ((await q(`SELECT 1 FROM checklist_approvals WHERE master_id = $1 AND status = 'pending' LIMIT 1`, [masterId])).length) {
+        return res.json({ success:true, pendingApproval:true });
+      }
+      const caId = await withSeqId('checklist_approvals', 'CA', 4, (id) =>
+        pool.query(`INSERT INTO checklist_approvals (id,master_id,doer,approver_id,submitted_at,submit_date,status) VALUES ($1,$2,$3,$4,NOW(),$5,'pending')`,
+          [id, masterId, doer, master.approver_id, todayIST()]));
+      sendChecklistApprovalEmail({ caId, master, doer }).catch((e) => console.error('[checklist-approval mail]', e.message));
+      return res.json({ success:true, pendingApproval:true });
+    }
     await withSeqId('checklist_completions', 'CC', 3, (id) =>
       pool.query('INSERT INTO checklist_completions (id,master_id,doer,completed_at,date) VALUES ($1,$2,$3,NOW(),CURRENT_DATE)', [id,masterId,doer||'']));
     // That may have been the series' last open occurrence — roll it forward
@@ -5871,8 +5906,142 @@ app.delete('/api/checklist-completions', requireAuth, async (req, res) => {
     if (!master) return res.status(404).json({ error:'Checklist task not found' });
     if (!canWriteMaster(req.session?.user, master)) return res.status(403).json(FORBIDDEN);
     await pool.query('DELETE FROM checklist_completions WHERE master_id=$1', [masterId]);
+    await pool.query(`DELETE FROM checklist_approvals WHERE master_id=$1 AND status='pending'`, [masterId]).catch(() => {});
     return res.json({ success:true });
   } catch (err) { return res.status(500).json({ error:err.message }); }
+});
+
+// ── Checklist Approval Method (18 Dec 2026) ───────────────────────────────────
+// "Once the doer completes a task, an email should be sent to me, the task
+// should appear on my dashboard, and it is finally completed only after my
+// approval." The doer's Done files a pending row here (see POST
+// /api/checklist-completions); Approve writes the real checklist_completions
+// row — so every report, score and series roll-forward keeps counting only
+// approved work without knowing this exists. Reject sends it back to the doer.
+
+async function sendChecklistApprovalEmail({ caId, master, doer }) {
+  const mailer = getMailer();
+  if (!mailer) return;
+  const [ap] = await q('SELECT id, name, email FROM users WHERE id = $1', [master.approver_id]);
+  const to = ap ? await notifyAddressFor(ap.id, ap.email) : '';
+  if (!to) return;
+  const due = toDateStr(master.start_date);
+  await mailer.sendMail({
+    from: `"Task Manager" <${process.env.SMTP_USER}>`,
+    to,
+    subject: `Checklist approval needed: ${String(master.task || '').slice(0, 60)} — ${doer}`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+      <div style="background:#d97706;padding:20px 24px"><h2 style="color:#fff;margin:0;font-size:16px">✅ Checklist task done — waiting for your approval</h2></div>
+      <div style="padding:24px">
+        <p style="margin:0 0 10px;font-size:14px;color:#1e293b"><strong>Task:</strong> ${escHtml(master.task)}</p>
+        <p style="margin:0 0 6px;font-size:13px;color:#475569"><strong>Done by:</strong> ${escHtml(doer)}</p>
+        ${due ? `<p style="margin:0 0 6px;font-size:13px;color:#475569"><strong>Task date:</strong> ${escHtml(due.split('-').reverse().join('/'))}</p>` : ''}
+        <p style="margin:0 0 18px;font-size:13px;color:#475569"><strong>Ref:</strong> ${escHtml(caId)}</p>
+        <p style="margin:0 0 18px;font-size:13px;color:#64748b">It is marked finally complete only after you approve it on your Dashboard.</p>
+        <a href="${APP_ORIGIN}/app.html#dashboard" style="display:inline-block;background:#0b4ea2;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-size:13px;font-weight:600">Open Dashboard to Approve</a>
+      </div></div>`,
+  });
+}
+
+async function sendChecklistRejectedEmail({ row, note, by }) {
+  const mailer = getMailer();
+  if (!mailer) return;
+  const [u] = await q('SELECT id, name, email FROM users WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND active = 1 LIMIT 1', [row.doer || row.assigned_to || '']);
+  const to = u ? await notifyAddressFor(u.id, u.email) : '';
+  if (!to) return;
+  await mailer.sendMail({
+    from: `"Task Manager" <${process.env.SMTP_USER}>`,
+    to,
+    subject: `Checklist task sent back: ${String(row.task || '').slice(0, 60)}`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+      <div style="background:#dc2626;padding:20px 24px"><h2 style="color:#fff;margin:0;font-size:16px">↩ Checklist task not approved</h2></div>
+      <div style="padding:24px">
+        <p style="margin:0 0 10px;font-size:14px;color:#1e293b"><strong>Task:</strong> ${escHtml(row.task)}</p>
+        <p style="margin:0 0 6px;font-size:13px;color:#475569"><strong>Sent back by:</strong> ${escHtml(by)}</p>
+        ${note ? `<p style="margin:0 0 6px;font-size:13px;color:#475569"><strong>Reason:</strong> ${escHtml(note)}</p>` : ''}
+        <p style="margin:12px 0 0;font-size:13px;color:#64748b">It is pending again — please redo it and mark it Done.</p>
+      </div></div>`,
+  });
+}
+
+// Pending approvals for the signed-in approver (the owner account sees all).
+app.get('/api/checklist-approvals', requireAuth, async (req, res) => {
+  try {
+    if (!USE_DB) return res.json([]);
+    await ensureSchema();
+    const me = req.session?.user;
+    const all = isSuperAdmin(me);
+    const rows = await q(
+      `SELECT a.id, a.master_id, a.doer, a.approver_id, a.submitted_at, a.submit_date, m.task, m.start_date, m.frequency, m.remarks, m.department, u.name AS approver_name
+         FROM checklist_approvals a JOIN masters m ON m.id = a.master_id LEFT JOIN users u ON u.id = a.approver_id
+        WHERE a.status = 'pending'${all ? '' : ' AND a.approver_id = $1'}
+        ORDER BY a.submitted_at ASC`, all ? [] : [me?.id || '']);
+    return res.json(rows.map(r => ({ id: r.id, masterId: r.master_id, doer: r.doer, task: r.task, dueDate: toDateStr(r.start_date), frequency: r.frequency || '',
+      remarks: r.remarks || '', department: r.department || '', submittedAt: toIso(r.submitted_at), approverName: r.approver_name || '', mine: r.approver_id === me?.id })));
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/checklist-approvals/decide', requireAuth, async (req, res) => {
+  try {
+    if (!USE_DB) return res.status(400).json({ error: 'Database mode only' });
+    await ensureSchema();
+    const me = req.session?.user;
+    const { id, action } = req.body || {};
+    const note = String(req.body?.note || '').trim().slice(0, 2000);
+    if (!['approve', 'reject'].includes(action)) return res.status(400).json({ error: 'action must be approve or reject' });
+    const [row] = await q(`SELECT a.*, m.task, m.assigned_to FROM checklist_approvals a JOIN masters m ON m.id = a.master_id WHERE a.id = $1`, [id]);
+    if (!row) return res.status(404).json({ error: 'Approval not found' });
+    if (row.status !== 'pending') return res.status(400).json({ error: `Already ${row.status}` });
+    if (row.approver_id !== me?.id && !isSuperAdmin(me)) return res.status(403).json({ error: 'Only the approver of this checklist can decide it' });
+    if (action === 'reject' && !note) return res.status(400).json({ error: 'Write why it is sent back' });
+    const by = me?.name || '';
+    await pool.query(`UPDATE checklist_approvals SET status = $1, decided_by = $2, decided_at = NOW(), note = $3 WHERE id = $4`,
+      [action === 'approve' ? 'approved' : 'rejected', by, note || null, id]);
+    if (action === 'approve') {
+      // Filed as done on the day the doer did it, under the doer's name.
+      if (!(await q('SELECT 1 FROM checklist_completions WHERE master_id = $1 LIMIT 1', [row.master_id])).length) {
+        await withSeqId('checklist_completions', 'CC', 3, (cid) =>
+          pool.query('INSERT INTO checklist_completions (id,master_id,doer,completed_at,date) VALUES ($1,$2,$3,$4,$5)',
+            [cid, row.master_id, row.doer || '', row.submitted_at, toDateStr(row.submit_date)]));
+      }
+      await extendChecklistSeries({ assignedTo: row.assigned_to, task: row.task }).catch((e) => console.error('[checklist-extend]', e.message));
+    } else {
+      sendChecklistRejectedEmail({ row, note, by }).catch((e) => console.error('[checklist-reject mail]', e.message));
+    }
+    return res.json({ success: true });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+// Turn the Approval Method on/off for an existing checklist series (one task
+// for one doer). On: every occurrence AFTER today — "from the next scheduled
+// task date" — waits for the person who ticked it. Off: no undone occurrence
+// needs approval any more (anything already sent stays for a decision).
+app.post('/api/masters/approval', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    if (!USE_DB) return res.status(400).json({ error: 'Database mode only' });
+    await ensureSchema();
+    const me = req.session?.user;
+    const assignedTo = String(req.body?.assignedTo || '').trim().toLowerCase();
+    const task = String(req.body?.task || '').trim().toLowerCase();
+    if (!task) return res.status(400).json({ error: 'task required' });
+    const series = `LOWER(TRIM(assigned_to)) = $1 AND LOWER(TRIM(task)) = $2 AND id NOT IN (SELECT master_id FROM checklist_completions)`;
+    const today = todayIST();
+    if (req.body?.enable) {
+      // Placeholders are positional in text order (see pgToMysql), so the
+      // approver comes first here.
+      const r = await pool.query(`UPDATE masters SET needs_approval = 1, approver_id = $1
+         WHERE LOWER(TRIM(assigned_to)) = $2 AND LOWER(TRIM(task)) = $3
+           AND id NOT IN (SELECT master_id FROM checklist_completions) AND start_date > $4`, [me?.id || null, assignedTo, task, today]);
+      void r;
+      // Counted, not taken from affectedRows — MySQL reports 0 for rows that
+      // already had approval on.
+      const [first] = await q(`SELECT COUNT(*) AS n, MIN(start_date) AS d FROM masters WHERE ${series} AND start_date > $3 AND needs_approval = 1`, [assignedTo, task, today]);
+      if (!Number(first?.n)) return res.status(400).json({ error: 'This checklist has no upcoming dates to apply approval to' });
+      return res.json({ success: true, count: Number(first.n), from: toDateStr(first.d) });
+    }
+    const r = await pool.query(`UPDATE masters SET needs_approval = 0, approver_id = NULL WHERE ${series}`, [assignedTo, task]);
+    return res.json({ success: true, count: r.rowCount ?? r.affectedRows ?? 0 });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
 });
 
 // ── Departments master ────────────────────────────────────────────────────────

@@ -221,7 +221,10 @@ window.Pages['all-tasks'] = (function () {
           client:      '',
           // 'leave': the server found the doer's approved leave covering this
           // date (see getLeaveDayContext) — shown as On Leave, never as pending.
-          status:      doneIds.has(m.id) ? 'done' : (m.onLeave ? 'leave' : 'pending'),
+          // 'approval_pending': done by the doer, waiting on the approver
+          // (Checklist Approval Method) — not finally complete yet.
+          status:      doneIds.has(m.id) ? 'done' : m.awaitingApproval ? 'approval_pending' : (m.onLeave ? 'leave' : 'pending'),
+          needsApproval: !!m.needsApproval,
           onLeave:     m.onLeave || '',
           type:        'Checklist',
           priority:    'Low',
@@ -262,10 +265,11 @@ window.Pages['all-tasks'] = (function () {
 
   async function markChecklistDone(masterId) {
     try {
-      await Utils.apiFetch('/api/checklist-completions', {
+      const r = await Utils.apiFetch('/api/checklist-completions', {
         method: 'POST',
         body: JSON.stringify({ masterId }),
       });
+      if (r?.pendingApproval) Utils.showToast('Sent for approval — it is complete once approved');
       // Remove from list locally (checklist done = not shown again until reset)
       await reload();
     } catch (e) {
@@ -400,6 +404,7 @@ window.Pages['all-tasks'] = (function () {
       revise_requested: { variant: 'warning', label: 'Shifted' },
       pending:          { variant: 'danger',  label: 'Pending' },
       leave:            { variant: 'info',    label: 'On Leave' },
+      approval_pending: { variant: 'warning', label: 'Awaiting Approval' },
     };
     const s = map[status] || map.pending;
     return window.UI.pill(s.label, { variant: s.variant });
@@ -414,7 +419,7 @@ window.Pages['all-tasks'] = (function () {
     const canEdit   = t.type !== 'FMS' && t.type !== 'Checklist';
     const canDelete = t.type !== 'FMS';
     const canRevise = t.type !== 'Checklist' && t.type !== 'FMS' && t.status !== 'done' && t.status !== 'revise' && t.status !== 'revise_requested';
-    const canDone   = t.status !== 'done';
+    const canDone   = t.status !== 'done' && t.status !== 'approval_pending';
 
     const editBtn = (canEdit && hasFeature('edit'))
       ? `<button class="at-action-btn at-btn-amber" title="Edit" onclick="window._atEditTask('${esc(t.id)}')">
@@ -428,7 +433,9 @@ window.Pages['all-tasks'] = (function () {
          </button>`
       : '';
 
-    const doneBtn = canDone
+    const doneBtn = t.status === 'approval_pending'
+      ? `<button class="at-pill-btn at-pill-gray" title="Take it back from the approver" onclick="window._atReopenTask('${esc(t.id)}','${esc(t.type)}')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Withdraw</button>`
+      : canDone
       ? (t.type === 'Checklist'
           ? `<button class="at-pill-btn at-pill-green" onclick="window._atChecklistDone('${esc(t.id)}')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Done</button>`
           : t.type === 'FMS'
@@ -562,9 +569,15 @@ window.Pages['all-tasks'] = (function () {
       const task = String(m.task || '').trim();
       if (s && !task.toLowerCase().includes(s)) continue;
       const key = doer + ' ' + task.toLowerCase();
-      if (!map.has(key)) map.set(key, { doer, task, frequency: '', remarks: '', total: 0, done: 0, leave: 0, nextDue: null, lastDone: null, overdue: false, anyId: m.id, ids: [] });
+      if (!map.has(key)) map.set(key, { doer, task, frequency: '', remarks: '', total: 0, done: 0, leave: 0, nextDue: null, lastDone: null, overdue: false, anyId: m.id, ids: [], approval: false, approvalFrom: null, approverName: '' });
       const r = map.get(key);
       r.ids.push(m.id);
+      // Approval Method is on while any still-open occurrence carries it.
+      if (m.needsApproval && !_doneMasterIds.has(m.id)) {
+        r.approval = true;
+        if (m.approverName) r.approverName = m.approverName;
+        if (m.startDate && (!r.approvalFrom || m.startDate < r.approvalFrom)) r.approvalFrom = m.startDate;
+      }
       if (m.frequency && !r.frequency) r.frequency = m.frequency;
       if (m.remarks && !r.remarks) r.remarks = m.remarks;
       const due = m.startDate || null;
@@ -697,6 +710,7 @@ window.Pages['all-tasks'] = (function () {
               ${masterSortTh('nextDue', 'Next Due Date')}
               ${masterSortTh('lastDone', 'Last Done')}
               <th class="at-th">Occurrences</th>
+              <th class="at-th" title="Approval Method — the doer's Done waits for approval">Approval</th>
               <th class="at-th">Remarks</th>
             </tr>
           </thead>
@@ -713,6 +727,12 @@ window.Pages['all-tasks'] = (function () {
                 <td class="at-td${r.lastDone ? '' : ' at-c-empty'}" data-label="Last Done" style="color:#64748b;white-space:nowrap;font-size:12px">${r.lastDone ? fmt(r.lastDone) : '—'}</td>
                 <td class="at-td" data-label="Occurrences" style="white-space:nowrap;font-size:12px">
                   ${window.UI.pill(`${r.done} done`, { variant: 'success' })} ${r.total - r.done > 0 ? window.UI.pill(`${r.total - r.done} pending`, { variant: 'danger' }) : ''} ${r.leave > 0 ? window.UI.pill(`${r.leave} on leave`, { variant: 'info' }) : ''}
+                </td>
+                <td class="at-td" data-label="Approval" style="white-space:nowrap;font-size:11.5px">
+                  <label style="display:inline-flex;gap:6px;align-items:center;cursor:${canManageMasters() ? 'pointer' : 'default'};" title="${r.approval ? esc(`Approval by ${r.approverName || '—'}${r.approvalFrom ? ' from ' + fmt(r.approvalFrom) : ''}`) : 'Tick to need approval from the next scheduled date'}">
+                    <input type="checkbox" ${r.approval ? 'checked' : ''} ${canManageMasters() ? `onchange="window._atMasterApproval(${r.idx}, this)"` : 'disabled'} />
+                    ${r.approval ? `<span style="color:#92400e;">${esc(r.approverName || 'On')}${r.approvalFrom ? ' · from ' + fmt(r.approvalFrom) : ''}</span>` : '<span style="color:#94a3b8;">Off</span>'}
+                  </label>
                 </td>
                 <td class="at-td${r.remarks ? '' : ' at-c-empty'}" data-label="Remarks" style="color:#94a3b8;max-width:180px;font-size:12px">${esc(r.remarks || '—')}</td>
               </tr>`).join('')}
@@ -1115,6 +1135,25 @@ window.Pages['all-tasks'] = (function () {
   window._atMarkDone = (id) => updateStatus(id, 'done');
   window._atMarkRevise = (id) => updateStatus(id, 'revise');
   window._atChecklistDone = (id) => markChecklistDone(id);
+  // Approval Method on an existing checklist (Master view checkbox).
+  window._atMasterApproval = async (idx, box) => {
+    const r = (_masterRowsCache || [])[idx];
+    if (!r) return;
+    const enable = box.checked;
+    const msg = enable
+      ? `"${r.task}" for ${r.doer} will need your approval from its next scheduled date. When ${r.doer} marks it done you get an email and it waits on your Dashboard.`
+      : `"${r.task}" for ${r.doer} will no longer need approval.`;
+    if (!await Utils.showConfirm(msg, { title: enable ? 'Turn on Approval Method' : 'Turn off Approval Method', confirmText: enable ? 'Turn On' : 'Turn Off' })) { box.checked = !enable; return; }
+    box.disabled = true;
+    try {
+      const res = await Utils.apiFetch('/api/masters/approval', { method: 'POST', body: JSON.stringify({ assignedTo: r.doer, task: r.task, enable }) });
+      Utils.showToast(enable ? `Approval on from ${res?.from ? fmt(res.from) : 'the next date'} (${res?.count || 0} occurrence${res?.count === 1 ? '' : 's'})` : 'Approval turned off');
+      await reload();
+    } catch (e) {
+      box.checked = !enable; box.disabled = false;
+      Utils.showToast(e.message || 'Failed to update approval', 'error');
+    }
+  };
   window._atFmsDone = (id) => {
     const task = _grouped.flatMap(g => g.tasks).find(t => t.id === id);
     if (task) openFmsDoneModal(task);
