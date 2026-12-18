@@ -272,7 +272,10 @@ const SCHEMA = [
   // finally done once approver_id approves it — see /api/checklist-approvals.
   `ALTER TABLE masters ADD COLUMN IF NOT EXISTS needs_approval SMALLINT NOT NULL DEFAULT 0`,
   `ALTER TABLE masters ADD COLUMN IF NOT EXISTS approver_id VARCHAR(16) DEFAULT NULL`,
-  `CREATE TABLE IF NOT EXISTS checklist_approvals (id VARCHAR(16) PRIMARY KEY, master_id VARCHAR(16) NOT NULL, doer VARCHAR(255) DEFAULT '', approver_id VARCHAR(16) DEFAULT NULL, submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, submit_date DATE NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending', decided_by VARCHAR(255) DEFAULT '', decided_at DATETIME DEFAULT NULL, note TEXT DEFAULT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS checklist_approvals (id VARCHAR(16) PRIMARY KEY, master_id VARCHAR(16) NOT NULL, doer VARCHAR(255) DEFAULT '', approver_id VARCHAR(16) DEFAULT NULL, submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, submit_date DATE NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending', decided_by VARCHAR(255) DEFAULT '', decided_at DATETIME DEFAULT NULL, note TEXT DEFAULT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  // Joined to masters/users, which are utf8mb4_unicode_ci; the first deploy got
+  // the server's newer default collation and every join failed ("Illegal mix").
+  `ALTER TABLE checklist_approvals CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
   `CREATE INDEX idx_ca_master ON checklist_approvals (master_id)`,
   // /api/masters?due= (All Tasks) only reads occurrences dated up to today.
   `CREATE INDEX idx_masters_start_date ON masters (start_date)`,
