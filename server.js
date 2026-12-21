@@ -16863,6 +16863,32 @@ app.post('/api/ims/inward', requireAuth, async (req, res) => {
   } catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
 });
 
+// Set / correct the purchase rate of a Trading Inward (a purchase lot).
+// Janhavi ji, 21 Dec 2026: the older Inwards were logged without a rate, so
+// selling out of them asked for the purchase price by hand. Outwards already
+// sold out of this lot take the new rate too, so the P&L follows. Same
+// access as logging an Inward.
+app.put('/api/ims/inward/rate', requireAuth, async (req, res) => {
+  try {
+    await ensureSchema();
+    const id = String(req.query.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'id is required' });
+    const raw = req.body?.rate;
+    const rate = raw === undefined || raw === null || String(raw).trim() === '' ? null : Number(raw);
+    if (rate !== null && (!Number.isFinite(rate) || rate < 0)) return res.status(400).json({ error: 'Rate must be a number, 0 or more' });
+    const r2 = rate === null ? null : Math.round(rate * 100) / 100;
+    const [row] = await q(
+      `SELECT t.id, t.status, i.category FROM ims_transactions t JOIN ims_items i ON i.item_code = t.item_code
+        WHERE t.id=$1 AND t.direction='IN'`, [id]);
+    if (!row) return res.status(404).json({ error: 'Not found' });
+    if (row.category !== 'Trading') return res.status(400).json({ error: 'Only Trading entries carry a purchase rate' });
+    if (row.status === 'Cancelled') return res.status(400).json({ error: 'This entry is cancelled' });
+    await q('UPDATE ims_transactions SET rate=$1 WHERE id=$2', [r2, id]);
+    await q(`UPDATE ims_transactions SET cost_rate=$1 WHERE lot_id=$2 AND direction='OUT'`, [r2, id]);
+    return res.json({ success: true, rate: r2 });
+  } catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
+});
+
 app.put('/api/ims/inward/cancel', requireAuth, async (req, res) => {
   try {
     await ensureSchema();

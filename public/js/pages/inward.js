@@ -545,7 +545,11 @@ window.Pages['inward'] = (() => {
         + '<td style="padding:8px 10px;font-size:12.5px;text-align:right;">' + esc(r.quantity) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.uom) + '</td>'
         + (_showRate() ? '<td data-label="Rate · Value" style="padding:8px 10px;font-size:12px;line-height:1.45;white-space:nowrap;">'
-          + (r.rate != null && r.rate !== '' ? esc(_money(r.rate)) + '<div style="color:#64748b;">' + esc(_money(Number(r.rate) * _num(r.quantity))) + '</div>' : '<span style="color:#94a3b8;">—</span>') + '</td>' : '')
+          + (r.rate != null && r.rate !== '' ? esc(_money(r.rate)) + '<div style="color:#64748b;">' + esc(_money(Number(r.rate) * _num(r.quantity))) + '</div>' : '<span style="color:#94a3b8;">—</span>')
+          // Older entries were logged without a rate (21 Dec 2026) — set it here
+          // and the Outward lot picker / P&L pick it up.
+          + (r.status !== 'Cancelled' ? '<div><button type="button" class="inw-rate-btn" data-id="' + esc(r.id) + '" data-rate="' + esc(r.rate != null ? r.rate : '') + '" style="border:none;background:transparent;color:#2563eb;cursor:pointer;font-size:11.5px;font-weight:600;padding:2px 0;">' + (r.rate != null && r.rate !== '' ? 'Edit rate' : 'Set rate') + '</button></div>' : '')
+          + '</td>' : '')
         + (_showDepartment() ? '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.department) + '</td>' : '')
         + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.source) + '</td>'
         + '<td style="padding:8px 10px;font-size:12.5px;color:#64748b;">' + esc(r.remarks) + '</td>'
@@ -590,6 +594,21 @@ window.Pages['inward'] = (() => {
           await _load();
         } catch (err) {
           Utils.showToast(err.message || 'Failed to delete', 'error');
+        }
+        return;
+      }
+      const rateBtn = e.target.closest('.inw-rate-btn');
+      if (rateBtn) {
+        const v = await Utils.showPrompt('Purchase rate (₹ per unit) for this Inward. Outwards already sold from this lot take it too.', { title: 'Purchase Rate', placeholder: 'e.g. 265.50', value: rateBtn.dataset.rate || '' });
+        if (v === null || v === undefined) return;
+        const t = String(v).trim();
+        if (t !== '' && (isNaN(Number(t)) || Number(t) < 0)) { Utils.showToast('Rate must be a number', 'error'); return; }
+        try {
+          await Utils.apiFetch('/api/ims/inward/rate?id=' + encodeURIComponent(rateBtn.dataset.id), { method: 'PUT', body: JSON.stringify({ rate: t }) });
+          Utils.showToast('Rate saved', 'success');
+          await _load();
+        } catch (err) {
+          Utils.showToast(err.message || 'Failed to save rate', 'error');
         }
         return;
       }

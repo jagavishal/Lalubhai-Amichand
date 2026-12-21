@@ -309,10 +309,16 @@ async function renderPdf(d, { verifyUrl = '', code = '', logo = null } = {}) {
   const SIG_H = 112;
   async function signatures(y, L, R) {
     const slotW = 205;
+    // Step 1 is left out when it was skipped, and also on a preview/draft
+    // while no Level-1 approver is set (Janhavi ji, 21 Dec 2026: only Brinda
+    // ma'am signs today). A lone signature sits on the left, right under the
+    // "For LALLUBHAI AMICHAND …" line it signs for.
+    const noL1 = !d.l1_by_name && (d.l1_remarks === L1_SKIP || !String(d.waitL1 || '').trim());
     const slots = [
       { x: L, by: d.l1_by_name, at: d.l1_at, sig: d.l1_sig, caption: 'Approved by', wait: d.waitL1 },
       { x: R - slotW, by: d.l2_by_name, at: d.l2_at, sig: d.l2_sig, caption: 'Final Approval', wait: d.waitL2 },
-    ].filter((s, i) => i || !(d.l1_remarks === L1_SKIP && !d.l1_by_name));
+    ].filter((s, i) => i || !noL1);
+    if (slots.length === 1) slots[0].x = L;
     for (const s of slots) {
       const boxTop = y;
       if (s.by && s.at) {
