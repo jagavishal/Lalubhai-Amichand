@@ -16993,6 +16993,47 @@ app.get('/api/ims/trading/pnl', requireAuth, async (req, res) => {
   } catch (err) { return res.status(500).json({ error: err.message }); }
 });
 
+// Trading fast / slow / non-moving items (Janhavi ji, 21 Dec 2026): an item
+// that goes out three or four times a week is fast moving, one that goes out
+// once in six months (or never) is not — so they know what to keep ordering.
+// Counted over the last `days` (30–730, default 180) from Active Outwards:
+//   Fast  = on average one Outward a week or more
+//   Slow  = went out, but less than weekly
+//   Non-moving = no Outward in the window
+// Every Trading item is listed, so non-moving stock with a balance shows up.
+app.get('/api/ims/trading/movement', requireAuth, async (req, res) => {
+  try {
+    await ensureSchema();
+    const days = Math.min(730, Math.max(30, parseInt(req.query.days, 10) || 180));
+    const since = new Date(Date.now() + 5.5 * 3600e3 - days * 86400e3).toISOString().slice(0, 10);
+    const rows = await q(
+      `SELECT i.item_code AS itemCode, i.description, i.size, i.uom, i.current_stock AS stock,
+              COUNT(t.id) AS outs, COALESCE(SUM(t.quantity),0) AS qtyOut,
+              COUNT(DISTINCT t.txn_date) AS outDays,
+              (SELECT MAX(l.txn_date) FROM ims_transactions l WHERE l.item_code = i.item_code AND l.direction='OUT'
+                  AND COALESCE(l.status,'Active') <> 'Cancelled') AS lastOut
+         FROM ims_items i
+         LEFT JOIN ims_transactions t ON t.item_code = i.item_code AND t.direction='OUT'
+              AND COALESCE(t.status,'Active') <> 'Cancelled' AND t.txn_date >= $1
+        WHERE i.category='Trading'
+        GROUP BY i.item_code, i.description, i.size, i.uom, i.current_stock`, [since]);
+    const weeks = days / 7;
+    const out = rows.map(r => {
+      const outDays = Number(r.outDays) || 0;
+      const perWeek = Math.round((outDays / weeks) * 100) / 100;
+      return {
+        itemCode: r.itemCode, description: r.description || '', size: r.size || '', uom: r.uom || '',
+        stock: Number(r.stock) || 0, outs: Number(r.outs) || 0, outDays, qtyOut: Number(r.qtyOut) || 0,
+        perWeek, lastOut: r.lastOut ? _imsDayKey(r.lastOut) : '',
+        class: outDays === 0 ? 'Non-moving' : perWeek >= 1 ? 'Fast' : 'Slow',
+      };
+    });
+    const rank = { Fast: 0, Slow: 1, 'Non-moving': 2 };
+    out.sort((a, b) => rank[a.class] - rank[b.class] || b.outDays - a.outDays || b.qtyOut - a.qtyOut || b.stock - a.stock);
+    return res.json({ days, since, rows: out });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
 // GET /api/ims/physical-stock/list — audit log of every physical-stock count
 // logged from the IMS Report tab (see _imsPhysicalStockUpdate above).
 app.get('/api/ims/physical-stock/list', requireAuth, async (req, res) => {

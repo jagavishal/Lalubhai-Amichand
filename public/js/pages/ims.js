@@ -1523,6 +1523,101 @@ window.Pages = window.Pages || {};
       _loadPnl();
     }
 
+    /* ══ Fast / Slow Moving tab (Trading only) ═══════════════════════════════
+       Janhavi ji, 21 Dec 2026: which sections go out every week (keep
+       ordering) and which sit for months. Days with an Outward, from
+       /api/ims/trading/movement: Fast = weekly or more, Slow = less, Non-moving
+       = none in the window. */
+    let _mv = { days: 180, data: null, loading: false, error: '', filter: '', gen: 0 };
+    const MV_COLORS = { Fast: ['#dcfce7', '#15803d'], Slow: ['#fef3c7', '#b45309'], 'Non-moving': ['#fee2e2', '#b91c1c'] };
+    async function _loadMovement() {
+      const gen = ++_mv.gen;
+      _mv.loading = true; _mv.error = '';
+      _renderMovementBody();
+      try {
+        const data = await Utils.apiFetch('/api/ims/trading/movement?days=' + _mv.days);
+        if (gen !== _mv.gen) return;
+        _mv.data = data;
+      } catch (e) {
+        if (gen !== _mv.gen) return;
+        _mv.error = e.message || 'Could not load';
+      }
+      _mv.loading = false;
+      _renderMovementBody();
+    }
+    function _mvDate(iso) { return iso ? ((Utils.formatDate && Utils.formatDate(iso)) || iso) : '—'; }
+    function _renderMovementBody() {
+      if (!_isActive()) return;
+      const el = document.getElementById('ims-mv-body');
+      if (!el) return;
+      if (_mv.loading && !_mv.data) { el.innerHTML = '<p style="color:#94a3b8;font-size:12.5px;">Loading…</p>'; return; }
+      if (_mv.error) { el.innerHTML = '<p style="color:#ef4444;font-size:12.5px;">' + esc(_mv.error) + '</p>'; return; }
+      const all = (_mv.data && _mv.data.rows) || [];
+      const count = (c) => all.filter(r => r.class === c).length;
+      const rows = _mv.filter ? all.filter(r => r.class === _mv.filter) : all;
+      const tile = (cls, label) => {
+        const [bg, fg] = MV_COLORS[cls];
+        const on = _mv.filter === cls;
+        return '<button type="button" class="ims-mv-tile" data-cls="' + esc(cls) + '" style="flex:1 1 150px;text-align:left;cursor:pointer;background:' + (on ? bg : '#fff') + ';border:1.5px solid ' + (on ? fg : '#e2e8f0') + ';border-radius:10px;padding:10px 14px;">'
+          + '<div style="font-size:11px;font-weight:700;color:' + fg + ';text-transform:uppercase;letter-spacing:.04em;">' + esc(label) + '</div>'
+          + '<div style="font-size:19px;font-weight:700;color:#0f172a;margin-top:3px;">' + count(cls) + ' <span style="font-size:12px;color:#64748b;font-weight:600;">items</span></div></button>';
+      };
+      const th = (h, right) => '<th style="padding:8px 10px;text-align:' + (right ? 'right' : 'left') + ';font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;">' + esc(h) + '</th>';
+      const td = (v, extra) => '<td style="padding:8px 10px;font-size:12.5px;' + (extra || '') + '">' + v + '</td>';
+      const badge = (c) => '<span style="display:inline-flex;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700;background:' + MV_COLORS[c][0] + ';color:' + MV_COLORS[c][1] + ';">' + esc(c) + '</span>';
+      const body = rows.length ? rows.map(r => '<tr style="border-bottom:1px solid #f1f5f9;">'
+        + td(badge(r.class))
+        + td('<b>' + esc(r.itemCode) + '</b>')
+        + td(esc(r.description))
+        + td(esc(r.size))
+        + td(esc(String(r.outDays)), 'text-align:right;')
+        + td(esc(String(r.perWeek)), 'text-align:right;')
+        + td(esc(_fmtQty(r.qtyOut)) + ' ' + esc(r.uom || ''), 'text-align:right;white-space:nowrap;')
+        + td(esc(_mvDate(r.lastOut)), 'white-space:nowrap;')
+        + td(esc(_fmtQty(r.stock)) + ' ' + esc(r.uom || ''), 'text-align:right;white-space:nowrap;' + (r.class === 'Non-moving' && r.stock > 0 ? 'color:#b91c1c;font-weight:700;' : ''))
+        + '</tr>').join('')
+        : '<tr><td colspan="9" style="padding:16px;text-align:center;color:#94a3b8;font-size:12.5px;">No items</td></tr>';
+      el.innerHTML = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">'
+          + tile('Fast', 'Fast moving') + tile('Slow', 'Slow moving') + tile('Non-moving', 'Non-moving')
+        + '</div>'
+        + '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:10px;">'
+          + '<table style="width:100%;border-collapse:collapse;min-width:1000px;">'
+            + '<thead><tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0;">'
+              + th('Movement') + th('Item Code') + th('Description') + th('Size') + th('Days with Outward', 1) + th('Per week', 1) + th('Qty out', 1) + th('Last Outward') + th('Stock now', 1)
+            + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+      el.querySelectorAll('.ims-mv-tile').forEach(b => b.addEventListener('click', () => {
+        _mv.filter = _mv.filter === b.dataset.cls ? '' : b.dataset.cls;
+        _renderMovementBody();
+      }));
+    }
+    function _exportMovementCSV() {
+      const all = (_mv.data && _mv.data.rows) || [];
+      const rows = _mv.filter ? all.filter(r => r.class === _mv.filter) : all;
+      if (!rows.length) { Utils.showToast('Nothing to export', 'warning'); return; }
+      _downloadCSV('IMS_Trading_Movement_' + _mv.days + 'd_' + _today() + '.csv',
+        ['Movement', 'Item Code', 'Description', 'Size', 'Days with Outward', 'Per week', 'Qty out', 'UOM', 'Last Outward', 'Stock now'],
+        rows.map(r => [r.class, r.itemCode, r.description, r.size, r.outDays, r.perWeek, r.qtyOut, r.uom, r.lastOut, r.stock]));
+    }
+    function _renderMovement() {
+      if (!_isActive()) return;
+      const el = document.getElementById('ims-tabbody');
+      if (!el) return;
+      const inStyle = 'padding:8px 10px;border:1.5px solid #e2e8f0;border-radius:8px;font-size:12.5px;';
+      const btn = 'padding:8px 14px;border-radius:8px;background:#fff;border:1.5px solid #e2e8f0;color:#1e293b;font-size:12.5px;font-weight:600;cursor:pointer;';
+      const opts = [[30, 'Last 1 month'], [90, 'Last 3 months'], [180, 'Last 6 months'], [365, 'Last 1 year']];
+      el.innerHTML = '<p style="font-size:12.5px;color:#64748b;margin:0 0 12px;">Counted from Outward entries. <b>Fast</b> = goes out on 1 or more days a week on average · <b>Slow</b> = goes out, but less often · <b>Non-moving</b> = no Outward in the period. Click a box to filter.</p>'
+        + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">'
+          + '<select id="ims-mv-days" style="' + inStyle + '">' + opts.map(([d, l]) => '<option value="' + d + '"' + (d === _mv.days ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select>'
+          + '<button type="button" id="ims-mv-refresh" style="' + btn + '">Refresh</button>'
+          + '<button type="button" id="ims-mv-csv" style="' + btn + '">Export CSV</button>'
+        + '</div>'
+        + '<div id="ims-mv-body"></div>';
+      document.getElementById('ims-mv-days').addEventListener('change', (e) => { _mv.days = Number(e.target.value) || 180; _mv.data = null; _loadMovement(); });
+      document.getElementById('ims-mv-refresh').addEventListener('click', _loadMovement);
+      document.getElementById('ims-mv-csv').addEventListener('click', _exportMovementCSV);
+      _loadMovement();
+    }
+
     /* ── View-mode toggle (Item List vs Day-wise Stock) ─────────────────── */
     function _viewToggleHtml() {
       function tab(mode, label) {
@@ -1635,7 +1730,7 @@ window.Pages = window.Pages || {};
 
     function _topTabsHtml() {
       const tabs = [['inward', 'Inward'], ['outward', 'Outward'], ['report', 'Report']]
-        .concat(_isTrading ? [['series', 'Series Chart'], ['pnl', 'Profit & Loss']] : []);
+        .concat(_isTrading ? [['series', 'Series Chart'], ['pnl', 'Profit & Loss'], ['movement', 'Fast / Slow Moving']] : []);
       return '<div class="ims-tabs" style="display:flex;gap:6px;margin-bottom:18px;border-bottom:1px solid #e2e8f0;">'
         + tabs.map(([key, label]) => '<button type="button" class="ims-top-tab" data-tab="' + key + '"' + (_topTab === key ? ' data-active="1"' : '') + ' style="'
           + 'padding:9px 16px;border:none;background:transparent;cursor:pointer;font-size:13px;font-weight:700;'
@@ -1681,6 +1776,7 @@ window.Pages = window.Pages || {};
       if (_topTab === 'outward') { window.Pages['outward'].render(mountOpts); return; }
       if (_topTab === 'series')  { _renderSeries(); return; }
       if (_topTab === 'pnl')     { _renderPnl(); return; }
+      if (_topTab === 'movement') { _renderMovement(); return; }
       _renderReport();
     }
 
