@@ -510,6 +510,8 @@ SCHEMA.push(...MF_SCHEMA);
 // (was two Google Sheets). See backend/retail-sales.js.
 const { RS_SCHEMA, mountRetailSales } = require('./backend/retail-sales.js');
 SCHEMA.push(...RS_SCHEMA);
+const { TF_SCHEMA, mountTallyFeed } = require('./backend/tally-feed.js');
+SCHEMA.push(...TF_SCHEMA);
 // Retail Creditor List — shop bills by party, overdue past 60 days, cheque
 // settlement (Sachin, 25 Nov 2026). See backend/retail-creditors.js.
 const { RC_SCHEMA, mountRetailCreditors } = require('./backend/retail-creditors.js');
@@ -7398,6 +7400,12 @@ const _canOpenPageKey = (key) => async (user) => {
 const retailSales = mountRetailSales(app, {
   q, pool, ensureSchema, requireAuth, useDb: USE_DB, getGoogleAuth,
   branches: () => _rdBranches(),
+  isAdmin: async (user) => isSuperAdmin(user) || isAdminUser(user),
+  canOpen: _canOpenPageKey('retail-sales'),
+});
+// Tally Data tab of the same page: the Tally computer's agent pushes Day Book lines.
+mountTallyFeed(app, {
+  q, ensureSchema, requireAuth, useDb: USE_DB,
   isAdmin: async (user) => isSuperAdmin(user) || isAdminUser(user),
   canOpen: _canOpenPageKey('retail-sales'),
 });

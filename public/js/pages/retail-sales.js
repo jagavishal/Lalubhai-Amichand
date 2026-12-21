@@ -24,6 +24,9 @@ window.Pages['retail-sales'] = (() => {
   let DAY = null;          // /day for _branch + _date
   let CREDIT = null;       // /credit for _branch
   let _saved = false;      // show the big "saved" banner once after a save
+  let TF = null;           // /api/tally-feed (status + companies)
+  let TFL = null;          // /api/tally-feed/lines for the chosen company + dates
+  let _tfCompany = '', _tfFrom = '', _tfTo = '';
 
   const istToday = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
   const n0 = (v) => (v == null || v === '' ? '' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 }));
@@ -78,6 +81,13 @@ window.Pages['retail-sales'] = (() => {
     if (_tab === 'entry') DAY = await H.api(`/api/retail-sales/day?branch=${encodeURIComponent(_branch)}&date=${_date}`);
     if (_tab === 'register') MONTH = await H.api(`/api/retail-sales/month?branch=${encodeURIComponent(_branch)}&month=${_month}`);
     if (_tab === 'credit') CREDIT = await H.api(`/api/retail-sales/credit?branch=${encodeURIComponent(_branch)}`);
+    if (_tab === 'tally') {
+      TF = await H.api('/api/tally-feed');
+      if (!_tfTo) { _tfTo = istToday(); const d = new Date(_tfTo + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 6); _tfFrom = d.toISOString().slice(0, 10); }
+      const names = TF.companies.map((c) => c.company);
+      if (!names.includes(_tfCompany)) _tfCompany = names[0] || '';
+      TFL = _tfCompany ? await H.api(`/api/tally-feed/lines?company=${encodeURIComponent(_tfCompany)}&from=${_tfFrom}&to=${_tfTo}`) : null;
+    }
   }
   async function show() {
     const el = document.getElementById('main-content');
@@ -93,10 +103,11 @@ window.Pages['retail-sales'] = (() => {
       { key: 'entry', label: 'Daily Entry' },
       { key: 'register', label: 'Register' },
       { key: 'credit', label: 'Credit Sale' },
+      { key: 'tally', label: 'Tally Data' },
     ];
     if (M.admin) tabs.push({ key: 'settings', label: 'Settings' });
     const body = !_branch ? H.empty('No branches yet', 'Add the branches on Retail Dashboard → Manage Lists.')
-      : _tab === 'entry' ? entryTab() : _tab === 'register' ? registerTab() : _tab === 'credit' ? creditTab() : settingsTab();
+      : _tab === 'entry' ? entryTab() : _tab === 'register' ? registerTab() : _tab === 'credit' ? creditTab() : _tab === 'tally' ? tallyTab() : settingsTab();
     el.innerHTML = `<div class="animate-fade-in">
       <style>
         .rs-bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
@@ -350,6 +361,86 @@ window.Pages['retail-sales'] = (() => {
 
   /* ── Settings ─────────────────────────────────────────────────────── */
 
+  /* ── Tally Data: what the Tally computer's agent sent (backend/tally-feed.js) ── */
+
+  const ago = (iso) => {
+    if (!iso) return '—';
+    const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+    const when = new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+    return `${when} (${m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`})`;
+  };
+
+  function tallyTab() {
+    const pcs = Object.entries(TF.pcs || {});
+    const status = `<div class="rs-card"><h3>Tally computers</h3>
+      ${!pcs.length ? `<div style="font-size:12.5px;color:#64748b;">No Tally computer has sent data yet.${TF.admin ? ' Set one up with the box on the right.' : ' Ask the Admin to set it up.'}</div>`
+        : pcs.map(([pc, x]) => {
+          const stale = Date.now() - new Date(x.at).getTime() > 40 * 60000;
+          return `<div style="border-top:1px solid #f1f5f9;padding:8px 0;font-size:12.5px;">
+            <div style="display:flex;gap:8px;align-items:center;"><span style="width:9px;height:9px;border-radius:50%;background:${x.error ? '#dc2626' : stale ? '#d97706' : '#16a34a'};"></span>
+              <b>${esc(pc)}</b><span style="color:#64748b;margin-left:auto;">last run ${esc(ago(x.at))}</span></div>
+            ${x.error ? `<div style="color:#b91c1c;margin-top:4px;">${esc(x.error)}</div>` : ''}
+            ${stale && !x.error ? `<div style="color:#b45309;margin-top:4px;">Not heard from in a while — is the computer on and logged in?</div>` : ''}
+            ${x.open ? `<div style="color:#64748b;margin-top:4px;">Open in Tally: ${x.open.map(esc).join(' · ') || 'none'}</div>` : ''}
+            ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span></div>`).join('')}
+          </div>`; }).join('')}
+    </div>`;
+    const setup = !TF.admin ? '' : `<div class="rs-card"><h3>Set up a Tally computer</h3>
+      <ol style="font-size:12.5px;color:#334155;line-height:1.7;margin:0 0 10px;padding-left:18px;">
+        <li>On the computer where Tally runs: Tally → F1 Help → Settings → Connectivity → TallyPrime acts as <b>Both</b>, port <b>9000</b>.</li>
+        <li>Download the setup file below and copy it to that computer.</li>
+        <li>Double-click it there once. It adds a Windows task that sends Tally's Day Book here every 15 minutes (read only — nothing changes in Tally).</li>
+      </ol>
+      <a class="btn-primary btn-sm" href="/api/tally-feed/setup.cmd" download>Download setup (tally-setup.cmd)</a>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:14px;font-size:12.5px;">
+        Fetch older days once: <input id="tf-days" type="number" min="1" max="400" placeholder="e.g. 60" style="${H.CONTROL}width:90px;" />
+        <button class="btn-secondary btn-sm" id="tf-backfill">Ask</button>
+        ${TF.backfill ? `<span style="color:#b45309;">${TF.backfill} days asked — comes at the next run</span>` : ''}
+      </div>
+      <div style="margin-top:12px;font-size:11.5px;color:#94a3b8;">The setup file holds a secret key. Lost it? <a href="#" id="tf-newkey">Make a new key</a> — then set up every Tally computer again.</div>
+    </div>`;
+
+    const L = TFL ? TFL.lines : [];
+    const dr = L.reduce((a, l) => a + l.debit, 0), cr = L.reduce((a, l) => a + l.credit, 0);
+    const vouchers = new Set(L.map((l) => `${l.day}|${l.vtype}|${l.vno}`)).size;
+    const byLedger = new Map();
+    for (const l of L) { const x = byLedger.get(l.ledger) || { dr: 0, cr: 0 }; x.dr += l.debit; x.cr += l.credit; byLedger.set(l.ledger, x); }
+    const data = !TF.companies.length ? '' : `
+      <div class="rs-bar" style="margin-top:14px;">
+        <select id="tf-company" style="${H.CONTROL}max-width:320px;">${TF.companies.map((c) => `<option${c.company === _tfCompany ? ' selected' : ''}>${esc(c.company)}</option>`).join('')}</select>
+        <input id="tf-from" type="date" value="${esc(_tfFrom)}" style="${H.CONTROL}max-width:160px;" /> to
+        <input id="tf-to" type="date" value="${esc(_tfTo)}" style="${H.CONTROL}max-width:160px;" />
+        <button class="btn-secondary btn-sm" id="tf-csv" style="margin-left:auto;"${L.length ? '' : ' disabled'}>Download CSV</button>
+      </div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:8px;">${vouchers} vouchers · ${L.length} lines · Debit ${n0(dr)} · Credit ${n0(cr)}</div>
+      ${!L.length ? H.empty('No vouchers', 'Nothing from Tally for these dates.') : `
+      <div class="rs-wrap" style="max-height:60vh;"><table class="rs-tbl">
+        <thead><tr><th>Date</th><th style="text-align:left;">Type</th><th style="text-align:left;">No.</th><th style="text-align:left;">Party</th><th style="text-align:left;">Ledger</th><th>Debit</th><th>Credit</th><th style="text-align:left;">Narration</th></tr></thead>
+        <tbody>${L.map((l) => `<tr><td>${H.fmtDate(l.day)}</td><td style="text-align:left;">${esc(l.vtype)}</td><td style="text-align:left;">${esc(l.vno)}</td>
+          <td style="text-align:left;">${esc(l.party)}</td><td style="text-align:left;">${esc(l.ledger)}</td><td>${l.debit ? n0(l.debit) : ''}</td><td>${l.credit ? n0(l.credit) : ''}</td>
+          <td style="text-align:left;max-width:280px;overflow:hidden;text-overflow:ellipsis;" title="${esc(l.narration)}">${esc(l.narration)}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <div class="rs-card" style="margin-top:12px;"><h3>Ledger totals for these dates</h3>
+        <div class="rs-wrap" style="max-height:40vh;border:none;"><table class="rs-tbl">
+          <thead><tr><th>Ledger</th><th>Debit</th><th>Credit</th></tr></thead>
+          <tbody>${[...byLedger.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, x]) => `<tr><td>${esc(k)}</td><td>${x.dr ? n0(x.dr) : ''}</td><td>${x.cr ? n0(x.cr) : ''}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>`}`;
+    return `<div class="rs-grid">${status}${setup}</div>${data}`;
+  }
+
+  function tallyCsv() {
+    const cell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const rows = [['Date', 'Voucher Type', 'Voucher No', 'Party', 'Ledger', 'Debit', 'Credit', 'Narration'],
+      ...TFL.lines.map((l) => [l.day, l.vtype, l.vno, l.party, l.ledger, l.debit || '', l.credit || '', l.narration])];
+    const blob = new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `Tally ${_tfCompany} ${_tfFrom} to ${_tfTo}.csv`.replace(/[\\/:*?"<>|]/g, '-');
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
   function settingsTab() {
     return `<div class="rs-grid">
       <div class="rs-card"><h3>Opening balances</h3>
@@ -391,6 +482,20 @@ window.Pages['retail-sales'] = (() => {
     document.querySelectorAll('[data-open]').forEach((r) => r.addEventListener('click', () => { _date = r.getAttribute('data-open'); _tab = 'entry'; show(); }));
     document.querySelectorAll('[data-settle]').forEach((b) => b.addEventListener('click', () => settleForm(CREDIT.parties[Number(b.getAttribute('data-settle'))])));
     $('rs-settle-any')?.addEventListener('click', () => settleForm(null));
+    if (_tab === 'tally') {
+      $('tf-company')?.addEventListener('change', (e) => { _tfCompany = e.target.value; show(); });
+      $('tf-from')?.addEventListener('change', (e) => { if (e.target.value) { _tfFrom = e.target.value; if (_tfTo < _tfFrom) _tfTo = _tfFrom; show(); } });
+      $('tf-to')?.addEventListener('change', (e) => { if (e.target.value) { _tfTo = e.target.value; if (_tfFrom > _tfTo) _tfFrom = _tfTo; show(); } });
+      $('tf-csv')?.addEventListener('click', tallyCsv);
+      $('tf-backfill')?.addEventListener('click', async () => {
+        try { const r = await H.post('/api/tally-feed/backfill', { days: $('tf-days').value }); H.toast(`Next run fetches the last ${r.days} days`); await show(); } catch (err) { H.fail(err); }
+      });
+      $('tf-newkey')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        if (!(await Utils.showConfirm('Make a new key? Every Tally computer set up with the old file stops sending until you run the new setup file on it.', { title: 'New key', confirmText: 'Make new key', danger: true }))) return;
+        try { await H.post('/api/tally-feed/key', {}); H.toast('New key made — download the setup again'); } catch (err) { H.fail(err); }
+      });
+    }
 
     if (_tab === 'entry' && DAY) {
       const box = $('rs-credit');
