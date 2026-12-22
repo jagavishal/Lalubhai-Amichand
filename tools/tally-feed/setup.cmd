@@ -18,11 +18,17 @@ try {
   Write-Host '  ERP - Tally auto fetch setup' -ForegroundColor Cyan
   Write-Host '  (Sirf data padhta hai - Tally mein kuch nahi badalta)'
   Write-Host ''
-  $port = Read-Host '  Tally ka port? (sirf Enter = 9000)'
-  if ($port -notmatch '^\d{2,5}$') { $port = '9000' }
+  Write-Host '  Tally kahan chal raha hai?  Isi computer par: sirf Enter (port 9000) ya port likhiye (jaise 9001).'
+  Write-Host '  Doosre computer / server par: uska address likhiye (jaise 103.196.187.93:9001).'
+  $ans = (Read-Host '  Tally').Trim() -replace '^https?://', '' -replace '/+$', ''
+  if (-not $ans) { $tally = 'http://localhost:9000' }
+  elseif ($ans -match '^\d{2,5}$') { $tally = "http://localhost:$ans" }
+  elseif ($ans -match '^[A-Za-z0-9.\-]+(:\d{2,5})?$') { $tally = if ($Matches[1]) { "http://$ans" } else { "http://${ans}:9000" } }
+  else { throw "Ye address samajh nahi aaya: $ans" }
+  Write-Host "  Tally: $tally"
 
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  @{ erp = $erp; key = $key; tally = "http://localhost:$port" } | ConvertTo-Json | Set-Content -Path (Join-Path $dir 'config.json') -Encoding UTF8
+  @{ erp = $erp; key = $key; tally = $tally } | ConvertTo-Json | Set-Content -Path (Join-Path $dir 'config.json') -Encoding UTF8
   $agent = Join-Path $dir 'agent.ps1'
   Write-Host '  1/3  ERP se agent download ho raha hai...'
   Invoke-WebRequest -Uri "$erp/api/tally-feed/agent.ps1" -Headers @{ 'x-sync-key' = $key } -OutFile $agent -UseBasicParsing

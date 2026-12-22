@@ -388,7 +388,7 @@ window.Pages['retail-sales'] = (() => {
     const setup = `<div class="rs-card"><h3>Set up a Tally computer</h3>
       <ol style="font-size:12.5px;color:#334155;line-height:1.7;margin:0 0 10px;padding-left:18px;">
         <li>On the computer where Tally runs: Tally → F1 Help → Settings → Connectivity → TallyPrime acts as <b>Both</b>, port <b>9000</b>.</li>
-        <li>Download the setup file below and copy it to that computer.</li>
+        <li>Download the setup file below and copy it to that computer. <b>Tally Cloud:</b> run it inside the Tally Cloud window (that is where Tally runs), or on any office PC and type the Tally address when it asks (e.g. 103.196.187.93:9001).</li>
         <li>Double-click it there once. It adds a Windows task that sends Tally's Day Book here every 15 minutes (read only — nothing changes in Tally).</li>
       </ol>
       <a class="btn-primary btn-sm" href="/api/tally-feed/setup.cmd" download>Download setup (tally-setup.cmd)</a>
