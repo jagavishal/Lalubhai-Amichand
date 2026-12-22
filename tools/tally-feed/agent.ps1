@@ -50,7 +50,8 @@ function Get-TallyReply([string]$xml) {
   $b = $r.RawContentStream.ToArray()
   if ($b.Length -ge 4 -and ($b[0] -eq 0xFF -or $b[1] -eq 0)) { $t = [Text.Encoding]::Unicode.GetString($b) }
   else { $t = [Text.Encoding]::UTF8.GetString($b) }
-  return ($t.TrimStart([char]0xFEFF) -replace '&#(?:[0-8]|1[124-9]|2\d|3[01]);', '' -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
+  # ...and tags like <UDF:...> without their namespace declaration: drop the prefix.
+  return ($t.TrimStart([char]0xFEFF) -replace '&#(?:[0-8]|1[124-9]|2\d|3[01]);', '' -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '' -replace '<(/?)[A-Za-z_][\w.\-]*:', '<$1')
 }
 function Get-Text($node, [string]$name) { $n = $node.SelectSingleNode($name); if ($n) { $n.InnerText.Trim() } else { '' } }
 
