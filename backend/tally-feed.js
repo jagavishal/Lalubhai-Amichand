@@ -16,8 +16,16 @@
 
    Lines are stored as Tally gives them (tally_daybook), one row per
    ledger line of a voucher; a push replaces that company's lines for the
-   dates it covers. Nothing here writes into retail_daily — the Daily
-   Entry stays hand-entered.
+   dates it covers.
+
+   Register (22 Dec 2026, "exp or received ka data nhi aa rha"): each push
+   also fills retail_daily / retail_credit for the branch whose name is in
+   the company name (Satellite, Bopal) — see dayFigures() for which Tally
+   entry goes to which column. A day saved by hand in the ERP (source
+   'erp') or imported from the sheet ('sheet') is left alone; only empty
+   days and days Tally filled before ('tally') are written. Cash expense:
+   Tally's own cash payments, or when Tally has none that day, the Cash
+   expenses logged on the Retail Dashboard (retail_expenses).
 
    app_config: tally_feed_key (the agent's key), tally_feed_status (last
    run per computer and company), tally_feed_backfill (days asked for
@@ -46,7 +54,7 @@ const TF_SCHEMA = [
 
 const K_KEY = 'tally_feed_key', K_STATUS = 'tally_feed_status', K_BACKFILL = 'tally_feed_backfill';
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DEFAULT_DAYS = 7;
+const DEFAULT_DAYS = 35;   // accounts book card/UPI receipts days later; re-read a month so they land
 const istToday = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dOut = (v) => (v instanceof Date
@@ -54,12 +62,91 @@ const dOut = (v) => (v instanceof Date
   : String(v || '').slice(0, 10));
 const money = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) / 100 : 0; };
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/* ── Tally vouchers → the Register's columns ────────────────────────────
+   Ledger roles by name, as the two shops' books have them (Dec 2026):
+   Satellite: Cash, Paytm, Credit Card Receivable, H.D.F.C. Bank-0300…,
+   Paytm Charges (Card/UPI); Bopal: Cash, HDFC POS (UPI), HDFC POS (CARD),
+   HDFC-5020…, HDFC Bank Charges (Card). */
+const ROLE = (name) => {
+  const n = String(name || '').trim();
+  if (/^cash$/i.test(n)) return 'cash';
+  if (/round\s*off/i.test(n)) return 'round';
+  if (/charge/i.test(n)) return 'other';
+  if (/credit card|\(card\)|card receivable/i.test(n)) return 'card';
+  if (/paytm|\bupi\b|\(upi\)/i.test(n)) return 'upi';
+  if (/\d{8,}/.test(n) || /^(hdfc|h\.d\.f\.c\.?)\s*bank$/i.test(n)) return 'bank';
+  if (/^(c|s|i)gst\b|^(input|output)\b.*gst|^cgst|^sgst|^igst/i.test(n)) return 'tax';
+  return 'other';
+};
+const isSalesLedger = (n) => /^sales(\s+a\/c)?$/i.test(String(n || '').trim());
+const isReturnLedger = (n) => /^sales\s+return/i.test(String(n || '').trim());
+
+// Push lines (in voucher order) → vouchers. vk = Tally's voucher id when
+// the agent sends it; otherwise consecutive lines of the same voucher.
+function toVouchers(lines) {
+  const out = [];
+  let cur = null, curKey = null;
+  for (const l of lines) {
+    const k = l.vk ? `k:${l.vk}` : `${l.day}|${l.vtype}|${l.vno}|${l.party}|${l.narration}`;
+    if (!cur || k !== curKey) { cur = { day: l.day, vtype: l.vtype, party: l.party, legs: [] }; curKey = k; out.push(cur); }
+    cur.legs.push({ ledger: l.ledger, role: ROLE(l.ledger), dr: money(l.debit), cr: money(l.credit) });
+  }
+  return out;
+}
+
+// Vouchers of one company → Map day → { f: column values, credit: Map party → { sale, received }, cashPay }.
+function dayFigures(vouchers, knownParties) {
+  const days = new Map();
+  const D = (d) => {
+    if (!days.has(d)) days.set(d, { f: { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0 }, credit: new Map(), vouchers: 0 });
+    return days.get(d);
+  };
+  const credit = (x, party, k, amt) => { const c = x.credit.get(party) || { sale: 0, received: 0 }; c[k] = r2(c[k] + amt); x.credit.set(party, c); };
+  const parties = new Set(knownParties);
+  // Credit customers = the parties debited in sale vouchers.
+  for (const v of vouchers) if (v.legs.some((g) => g.cr && isSalesLedger(g.ledger))) for (const g of v.legs) if (g.dr && g.role === 'other') parties.add(g.ledger);
+  for (const v of vouchers) {
+    const x = D(v.day); x.vouchers++;
+    const sum = (role, side) => r2(v.legs.filter((g) => g.role === role).reduce((a, g) => a + g[side], 0));
+    if (v.legs.some((g) => g.cr && isSalesLedger(g.ledger))) {             // a sale
+      x.f.tally_sales = r2(x.f.tally_sales + v.legs.filter((g) => g.role !== 'round').reduce((a, g) => a + g.cr, 0));
+      x.f.cash_sales = r2(x.f.cash_sales + sum('cash', 'dr'));
+      x.f.card_sales = r2(x.f.card_sales + sum('card', 'dr'));
+      x.f.upi_sales = r2(x.f.upi_sales + sum('upi', 'dr'));
+      for (const g of v.legs) if (g.dr && g.role === 'other') credit(x, g.ledger, 'sale', g.dr);
+      continue;
+    }
+    if (v.legs.some((g) => g.dr && isReturnLedger(g.ledger))) {           // a sales return
+      x.f.sales_return = r2(x.f.sales_return + sum('cash', 'cr'));
+      continue;
+    }
+    const cardCr = sum('card', 'cr'), upiCr = sum('upi', 'cr'), bankDr = sum('bank', 'dr');
+    if ((cardCr || upiCr) && bankDr) {                                     // card / UPI money reaching the bank (net of charges)
+      const share = cardCr / (cardCr + upiCr);
+      x.f.card_received = r2(x.f.card_received + bankDr * share);
+      x.f.upi_received = r2(x.f.upi_received + bankDr * (1 - share));
+      continue;
+    }
+    const cashDr = sum('cash', 'dr'), cashCr = sum('cash', 'cr');
+    if (cashCr && sum('bank', 'dr') >= cashCr - 0.01) { x.f.cash_deposit = r2(x.f.cash_deposit + cashCr); continue; }   // contra: cash into bank
+    if (cashDr) {                                                          // cash coming in: party, H.O., bank withdrawal
+      x.f.cash_received = r2(x.f.cash_received + cashDr);
+      for (const g of v.legs) if (g.cr && parties.has(g.ledger)) credit(x, g.ledger, 'received', g.cr);
+      continue;
+    }
+    if (cashCr) { x.f.cash_expense = r2(x.f.cash_expense + cashCr); continue; }   // cash paid out
+    if (bankDr) for (const g of v.legs) if (g.cr && parties.has(g.ledger)) credit(x, g.ledger, 'received', g.cr);   // party paid into the bank
+  }
+  return days;
+}
 
 class UserError extends Error { constructor(m, s = 400) { super(m); this.status = s; } }
 const bad = (m, s) => { throw new UserError(m, s); };
 
 function mountTallyFeed(app, ctx) {
-  const { q, ensureSchema, requireAuth, useDb, canOpen, isAdmin } = ctx;
+  const { q, ensureSchema, requireAuth, useDb, canOpen, isAdmin, branches } = ctx;
 
   async function readJson(key, def) {
     try {
@@ -134,6 +221,50 @@ function mountTallyFeed(app, ctx) {
     const pcs = st.pcs || {};
     pcs[pc] = { ...(pcs[pc] || {}), ...patch, at: new Date().toISOString() };
     await writeJson(K_STATUS, { ...st, pcs });
+  }
+
+  // The branch a Tally company belongs to: its name inside the company name.
+  async function branchOf(company) {
+    const list = (await branches()) || [];
+    const c = company.toLowerCase();
+    return list.find((b) => c.includes(String(b).toLowerCase())) || null;
+  }
+
+  // One push → the branch's Register days from..to.
+  async function fillRegister(company, from, to, lines) {
+    const branch = await branchOf(company);
+    if (!branch) return null;
+    const known = (await q(`SELECT DISTINCT party FROM retail_credit WHERE branch = $1 AND party <> ''`, [branch])).map((r) => r.party);
+    const days = dayFigures(toVouchers(lines), known);
+    const kept = new Map((await q('SELECT day, source FROM retail_daily WHERE branch = $1 AND day >= $2 AND day <= $3', [branch, from, to])).map((r) => [dOut(r.day), r.source]));
+    let logged = new Map();
+    try {
+      logged = new Map((await q(`SELECT entry_date AS day, SUM(amount) AS s FROM retail_expenses WHERE branch_name = $1 AND entry_date >= $2 AND entry_date <= $3 AND payment_type = 'Cash' GROUP BY entry_date`, [branch, from, to]))
+        .map((r) => [dOut(r.day), r2(r.s)]));
+    } catch { /* no expense table yet */ }
+    let filled = 0, skipped = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const src = kept.get(d);
+      if (src && src !== 'tally') { skipped++; continue; }        // typed in the ERP or from the sheet: left alone
+      const x = days.get(d);
+      await q(`DELETE FROM retail_credit WHERE branch = $1 AND day = $2 AND source = 'tally'`, [branch, d]);
+      if (!x && !logged.get(d)) { if (src) await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, d]); continue; }
+      const f = x ? { ...x.f } : { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0 };
+      let note = `Tally: ${x ? x.vouchers : 0} voucher${x && x.vouchers === 1 ? '' : 's'}`;
+      if (!f.cash_expense && logged.get(d)) { f.cash_expense = logged.get(d); note += ' · cash expense from Retail Expenses'; }
+      if (!f.tally_sales) f.tally_sales = null;
+      const keys = Object.keys(f), vals = keys.map((k) => f[k]);
+      const ph = keys.map((_, i) => `$${i + 3}`).join(',');
+      const set = keys.map((k, i) => `${k}=$${keys.length + 4 + i}`).join(', ');
+      await q(`INSERT INTO retail_daily (branch, day, ${keys.join(', ')}, note, source, updated_by, updated_at) VALUES ($1,$2,${ph},$${keys.length + 3},'tally','Tally',NOW())
+               ON CONFLICT (branch, day) DO UPDATE SET ${set}, note=$${keys.length * 2 + 4}, source='tally', updated_by='Tally', updated_at=NOW()`,
+        [branch, d, ...vals, note, ...vals, note]);
+      for (const [party, c] of (x ? x.credit : new Map())) {
+        await q(`INSERT INTO retail_credit (branch, day, party, sale, received, note, source) VALUES ($1,$2,$3,$4,$5,'','tally')`, [branch, d, party.slice(0, 255), c.sale, c.received]);
+      }
+      filled++;
+    }
+    return { branch, filled, skipped };
   }
 
   /* ── Page ─────────────────────────────────────────────────────────── */
@@ -226,11 +357,13 @@ function mountTallyFeed(app, ctx) {
     }
 
     const vouchers = new Set(lines.map((l) => `${l.day}|${l.vtype}|${l.vno}`)).size;
+    let register = null;
+    try { register = await fillRegister(company, from, to, lines); } catch (e) { console.error('[tally-feed] register', company, e.message); register = { error: e.message }; }
     const st = await readJson(K_STATUS, {});
     const pcs = st.pcs || {};
     const cur = pcs[pc] || {};
     pcs[pc] = { ...cur, at: new Date().toISOString(), error: '', ...(open ? { open } : {}),
-      companies: { ...(cur.companies || {}), [company]: { at: new Date().toISOString(), from, to, vouchers, lines: lines.length } } };
+      companies: { ...(cur.companies || {}), [company]: { at: new Date().toISOString(), from, to, vouchers, lines: lines.length, register } } };
     await writeJson(K_STATUS, { ...st, pcs });
 
     // A backfill is done once a push reaches back that far.
@@ -240,4 +373,4 @@ function mountTallyFeed(app, ctx) {
   }));
 }
 
-module.exports = { TF_SCHEMA, mountTallyFeed };
+module.exports = { TF_SCHEMA, mountTallyFeed, dayFigures, toVouchers, ROLE };

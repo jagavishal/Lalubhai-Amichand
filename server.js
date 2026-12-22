@@ -7406,6 +7406,7 @@ const retailSales = mountRetailSales(app, {
 // Tally Data tab of the same page: the Tally computer's agent pushes Day Book lines.
 mountTallyFeed(app, {
   q, ensureSchema, requireAuth, useDb: USE_DB,
+  branches: () => _rdBranches(),
   isAdmin: async (user) => isSuperAdmin(user) || isAdminUser(user),
   canOpen: _canOpenPageKey('retail-sales'),
 });

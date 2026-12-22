@@ -382,14 +382,14 @@ window.Pages['retail-sales'] = (() => {
             ${x.error ? `<div style="color:#b91c1c;margin-top:4px;">${esc(x.error)}</div>` : ''}
             ${stale && !x.error ? `<div style="color:#b45309;margin-top:4px;">Not heard from in a while — is the computer on and logged in?</div>` : ''}
             ${x.open ? `<div style="color:#64748b;margin-top:4px;">Open in Tally: ${x.open.map(esc).join(' · ') || 'none'}</div>` : ''}
-            ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span></div>`).join('')}
+            ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span>${r.register ? (r.register.error ? `<div style="color:#b91c1c;">Register not filled: ${esc(r.register.error)}</div>` : `<div style="color:#16a34a;">→ Register ${esc(r.register.branch)}: ${r.register.filled} days filled${r.register.skipped ? ` · ${r.register.skipped} days typed by hand kept` : ''}</div>`) : ''}</div>`).join('')}
           </div>`; }).join('')}
     </div>`;
     const setup = `<div class="rs-card"><h3>Set up a Tally computer</h3>
       <ol style="font-size:12.5px;color:#334155;line-height:1.7;margin:0 0 10px;padding-left:18px;">
         <li>On the computer where Tally runs: Tally → F1 Help → Settings → Connectivity → TallyPrime acts as <b>Both</b>, port <b>9000</b>.</li>
         <li>Download the setup file below and copy it to that computer. <b>Tally Cloud:</b> run it inside the Tally Cloud window (that is where Tally runs), or on any office PC and type the Tally address when it asks (e.g. 103.196.187.93:9001).</li>
-        <li>Double-click it there once. It adds a Windows task that sends Tally's Day Book here every 15 minutes (read only — nothing changes in Tally).</li>
+        <li>Double-click it there once. It adds a Windows task that sends Tally's vouchers here every 15 minutes (read only — nothing changes in Tally) and fills the Register: card / UPI sale and money in bank, cash sale, return, deposit, cash received, credit. Cash expense comes from Retail Expenses when Tally has none. A day saved by hand in Daily Entry is not overwritten.</li>
       </ol>
       <a class="btn-primary btn-sm" href="/api/tally-feed/setup.cmd" download>Download setup (tally-setup.cmd)</a>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:14px;font-size:12.5px;">

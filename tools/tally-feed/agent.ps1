@@ -127,13 +127,14 @@ foreach ($company in $companies) {
         if ($d -notmatch '^\d{8}$') { continue }
         $day = "$($d.Substring(0,4))-$($d.Substring(4,2))-$($d.Substring(6,2))"
         if ($day -lt $f -or $day -gt $t) { continue }    # Tally sometimes sends days outside the range
+        $vk = $v.GetAttribute('REMOTEID'); if (-not $vk) { $vk = Get-Text $v 'GUID' }
         $entries = $v.SelectNodes('ALLLEDGERENTRIES.LIST')
         if (-not $entries.Count) { $entries = $v.SelectNodes('LEDGERENTRIES.LIST') }
         foreach ($l in $entries) {
           $a = (Get-Text $l 'AMOUNT') -replace '[^0-9.\-]', ''
           $amt = if ($a) { [decimal]::Parse($a, $inv) } else { [decimal]0 }
           [void]$lines.Add(@{
-            day = $day; vtype = (Get-Text $v 'VOUCHERTYPENAME'); vno = (Get-Text $v 'VOUCHERNUMBER')
+            vk = $vk; day = $day; vtype = (Get-Text $v 'VOUCHERTYPENAME'); vno = (Get-Text $v 'VOUCHERNUMBER')
             party = (Get-Text $v 'PARTYLEDGERNAME'); ledger = (Get-Text $l 'LEDGERNAME')
             debit = $(if ($amt -lt 0) { -$amt } else { 0 })    # minus in Tally = Debit
             credit = $(if ($amt -gt 0) { $amt } else { 0 })
