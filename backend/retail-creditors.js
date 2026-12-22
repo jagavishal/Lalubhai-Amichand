@@ -427,6 +427,13 @@ function mountRetailCreditors(app, ctx) {
     const reports = (await q(`SELECT * FROM retail_creditor_reports ${branch ? 'WHERE branch = $1' : ''} ORDER BY id DESC LIMIT 20`, branch ? [branch] : [])).map(reportOut);
     return { to: await reportTo(), reports };
   }));
+  // Clear a branch's approval-mail history (with its bills cleared, 22 Dec 2026).
+  app.delete('/api/retail-creditors/reports', requireAuth, route('admin', async (req) => {
+    const branch = await branchIn(req.query.branch);
+    const n = (await q('SELECT COUNT(*) AS n FROM retail_creditor_reports WHERE branch = $1', [branch]))[0].n;
+    await q('DELETE FROM retail_creditor_reports WHERE branch = $1', [branch]);
+    return { ok: true, deleted: Number(n) };
+  }));
   app.post('/api/retail-creditors/report-settings', requireAuth, route('admin', async (req) => {
     const raw = Array.isArray(req.body?.to) ? req.body.to : String(req.body?.to || '').split(/[\s,;]+/);
     const to = [...new Set(raw.map((e) => str(e).toLowerCase()).filter(Boolean))];
