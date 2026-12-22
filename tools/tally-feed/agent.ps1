@@ -1,9 +1,14 @@
 <#
   ERP Tally Fetch - agent (runs on the Tally computer, every 15 minutes)
   ----------------------------------------------------------------------
-  Sirf padhta hai: Tally ki apni "Day Book" report maangta hai, Tally mein
-  kuch nahi badalta. Jo companies Tally mein khuli hain, unke pichhle
-  kuch din ke vouchers ERP ko bhejta hai.
+  Sirf padhta hai (Tally se vouchers ki list maangta hai), Tally mein kuch
+  nahi badalta. Jo companies Tally mein khuli hain, unke pichhle kuch din
+  ke vouchers ERP ko bhejta hai. Har run par ERP se naya agent le leta hai
+  (agla run usse chalta hai), to fix ke liye setup dobara nahi chalana.
+
+  Not the "Day Book" report: Tally answers that with its own current date
+  only, whatever dates are asked (seen 22 Dec 2026). A Voucher collection
+  with a date filter keeps to the dates.
 
   Set up by tally-setup.cmd (download it from the ERP: Daily Report
   (As per Tally) -> Tally Data). Settings are in config.json next to this
@@ -77,6 +82,15 @@ Write-Log ("Open in Tally: " + ($companies -join ' | '))
 
 # 2. How many days (7, or more once when the ERP asks for older days).
 $plan = Send-Erp 'Get' '/api/tally-feed/plan' $null
+
+# Self-update: the next run uses the ERP's latest agent.
+try {
+  $tmp = Join-Path $dir 'agent.new'
+  Invoke-WebRequest -Uri ($cfg.erp.TrimEnd('/') + '/api/tally-feed/agent.ps1') -Headers @{ 'x-sync-key' = $cfg.key } -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+  $me = Join-Path $dir 'agent.ps1'
+  if ((Get-Item $tmp).Length -gt 1000 -and (Get-FileHash $tmp).Hash -ne (Get-FileHash $me).Hash) { Copy-Item $tmp $me -Force; Write-Log 'Agent updated from the ERP (used from the next run)' }
+  Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+} catch { Write-Log "Agent update skipped: $($_.Exception.Message)" }
 $days = [int]$plan.days
 $today = (Get-Date).Date
 
@@ -87,16 +101,20 @@ foreach ($company in $companies) {
     $to = $today.AddDays(-$back)
     $from = $today.AddDays(-[Math]::Min($back + 6, $days - 1))
     $f = $from.ToString('yyyy-MM-dd'); $t = $to.ToString('yyyy-MM-dd')
+    $fd = $from.ToString('d-MMM-yyyy', $inv); $td = $to.ToString('d-MMM-yyyy', $inv)
     $xml = @"
-<ENVELOPE><HEADER><TALLYREQUEST>Export Data</TALLYREQUEST></HEADER>
-<BODY><EXPORTDATA><REQUESTDESC><REPORTNAME>Day Book</REPORTNAME>
-<STATICVARIABLES>
+<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>ErpVouchers</ID></HEADER>
+<BODY><DESC><STATICVARIABLES>
   <SVEXPORTFORMAT>`$`$SysName:XML</SVEXPORTFORMAT>
   <SVCURRENTCOMPANY>$([Security.SecurityElement]::Escape($company))</SVCURRENTCOMPANY>
-  <SVFROMDATE TYPE="Date">$($from.ToString('d-MMM-yyyy', $inv))</SVFROMDATE>
-  <SVTODATE TYPE="Date">$($to.ToString('d-MMM-yyyy', $inv))</SVTODATE>
-</STATICVARIABLES>
-</REQUESTDESC></EXPORTDATA></BODY></ENVELOPE>
+  <SVFROMDATE TYPE="Date">$fd</SVFROMDATE>
+  <SVTODATE TYPE="Date">$td</SVTODATE>
+</STATICVARIABLES><TDL><TDLMESSAGE>
+  <COLLECTION NAME="ErpVouchers" ISMODIFY="No"><TYPE>Voucher</TYPE>
+    <FETCH>Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Narration, IsCancelled, IsOptional, IsDeleted, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, LedgerEntries.LedgerName, LedgerEntries.Amount</FETCH>
+    <FILTER>ErpVchDates</FILTER></COLLECTION>
+  <SYSTEM TYPE="Formulae" NAME="ErpVchDates">`$Date &gt;= `$`$Date:"$fd" AND `$Date &lt;= `$`$Date:"$td"</SYSTEM>
+</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>
 "@
     try {
       $text = Get-TallyReply $xml
@@ -104,7 +122,7 @@ foreach ($company in $companies) {
       $doc = [xml]$text
       $lines = New-Object System.Collections.ArrayList
       foreach ($v in $doc.SelectNodes('//VOUCHER')) {
-        if ((Get-Text $v 'ISCANCELLED') -eq 'Yes' -or (Get-Text $v 'ISOPTIONAL') -eq 'Yes') { continue }
+        if ((Get-Text $v 'ISCANCELLED') -eq 'Yes' -or (Get-Text $v 'ISOPTIONAL') -eq 'Yes' -or (Get-Text $v 'ISDELETED') -eq 'Yes') { continue }
         $d = Get-Text $v 'DATE'
         if ($d -notmatch '^\d{8}$') { continue }
         $day = "$($d.Substring(0,4))-$($d.Substring(4,2))-$($d.Substring(6,2))"
