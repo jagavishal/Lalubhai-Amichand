@@ -144,8 +144,8 @@ function mountTallyFeed(app, ctx) {
       .map((r) => ({ company: r.company, first: dOut(r.first), last: dOut(r.last), lines: Number(r.n) }));
     return {
       admin: req.tf.admin,
-      hasKey: req.tf.admin ? !!(await getKey()) : undefined,
-      backfill: req.tf.admin ? await readJson(K_BACKFILL, 0) : undefined,
+      hasKey: !!(await getKey()),
+      backfill: await readJson(K_BACKFILL, 0),
       pcs: st.pcs || {},
       companies,
     };
@@ -162,8 +162,8 @@ function mountTallyFeed(app, ctx) {
     return { lines: rows.map((r) => ({ ...r, day: dOut(r.day), debit: Number(r.debit), credit: Number(r.credit) })) };
   }));
 
-  // The one file the admin downloads and double-clicks on the Tally computer.
-  app.get('/api/tally-feed/setup.cmd', requireAuth, route('admin', async (req, res) => {
+  // The one file anyone with the page (e.g. Shravan, 22 Dec 2026) downloads and double-clicks on the Tally computer.
+  app.get('/api/tally-feed/setup.cmd', requireAuth, route(null, async (req, res) => {
     let key = await getKey();
     if (!key) { key = crypto.randomBytes(24).toString('hex'); await writeJson(K_KEY, key); }
     const text = toolFile('setup.cmd').replace('__ERP_URL__', origin(req)).replace('__SYNC_KEY__', key);
@@ -177,7 +177,7 @@ function mountTallyFeed(app, ctx) {
   }));
 
   // "Fetch older days": the next run of each agent reads this many days once.
-  app.post('/api/tally-feed/backfill', requireAuth, route('admin', async (req) => {
+  app.post('/api/tally-feed/backfill', requireAuth, route(null, async (req) => {
     const days = Math.round(Number(req.body?.days) || 0);
     if (days < 1 || days > 400) bad('Write a number of days from 1 to 400');
     await writeJson(K_BACKFILL, days);

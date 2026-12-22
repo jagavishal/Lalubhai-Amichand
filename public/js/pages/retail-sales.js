@@ -373,7 +373,7 @@ window.Pages['retail-sales'] = (() => {
   function tallyTab() {
     const pcs = Object.entries(TF.pcs || {});
     const status = `<div class="rs-card"><h3>Tally computers</h3>
-      ${!pcs.length ? `<div style="font-size:12.5px;color:#64748b;">No Tally computer has sent data yet.${TF.admin ? ' Set one up with the box on the right.' : ' Ask the Admin to set it up.'}</div>`
+      ${!pcs.length ? `<div style="font-size:12.5px;color:#64748b;">No Tally computer has sent data yet. Set one up with the box on the right.</div>`
         : pcs.map(([pc, x]) => {
           const stale = Date.now() - new Date(x.at).getTime() > 40 * 60000;
           return `<div style="border-top:1px solid #f1f5f9;padding:8px 0;font-size:12.5px;">
@@ -385,7 +385,7 @@ window.Pages['retail-sales'] = (() => {
             ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span></div>`).join('')}
           </div>`; }).join('')}
     </div>`;
-    const setup = !TF.admin ? '' : `<div class="rs-card"><h3>Set up a Tally computer</h3>
+    const setup = `<div class="rs-card"><h3>Set up a Tally computer</h3>
       <ol style="font-size:12.5px;color:#334155;line-height:1.7;margin:0 0 10px;padding-left:18px;">
         <li>On the computer where Tally runs: Tally → F1 Help → Settings → Connectivity → TallyPrime acts as <b>Both</b>, port <b>9000</b>.</li>
         <li>Download the setup file below and copy it to that computer.</li>
@@ -397,7 +397,7 @@ window.Pages['retail-sales'] = (() => {
         <button class="btn-secondary btn-sm" id="tf-backfill">Ask</button>
         ${TF.backfill ? `<span style="color:#b45309;">${TF.backfill} days asked — comes at the next run</span>` : ''}
       </div>
-      <div style="margin-top:12px;font-size:11.5px;color:#94a3b8;">The setup file holds a secret key. Lost it? <a href="#" id="tf-newkey">Make a new key</a> — then set up every Tally computer again.</div>
+      <div style="margin-top:12px;font-size:11.5px;color:#94a3b8;">The setup file holds a secret key — don't share it.${TF.admin ? ' Lost it? <a href="#" id="tf-newkey">Make a new key</a> — then set up every Tally computer again.' : ''}</div>
     </div>`;
 
     const L = TFL ? TFL.lines : [];
