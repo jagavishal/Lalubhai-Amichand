@@ -240,6 +240,9 @@ window.Pages.dashboard = (function () {
     _paintNotAvailable(Array.isArray(data) ? [] : (data?.mgmt || []));
     if (!leave.length && !absent.length) return;
     const esc = Utils.esc;
+    // Same "till 29 Dec" as the Management card (23 Dec 2026).
+    const dm = (iso) => { const d = new Date(iso + 'T00:00:00'); return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }); };
+    const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
     box.style.display = '';
     const chip = (bg, bd, inner) => `<span style="display:inline-flex;align-items:baseline;gap:6px;background:${bg};border:1px solid ${bd};border-radius:99px;padding:3px 10px;font-size:12px;">${inner}</span>`;
     box.innerHTML = `
@@ -257,13 +260,17 @@ window.Pages.dashboard = (function () {
               ${leave.length} Employee${leave.length === 1 ? '' : 's'}
               ${absent.length ? `<span style="font-size:12px;font-weight:700;color:#dc2626;margin-left:4px;">+ ${absent.length} absent</span>` : ''}
             </div>
-            <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              ${esc(leave.map((r) => r.name).concat(absent).slice(0, 3).join(', '))}${leave.length + absent.length > 3 ? '…' : ''}
+            <div class="db-sub" style="display:flex;flex-direction:column;gap:2px;margin-top:8px;">
+              ${leave.slice(0, 3).map((r) => `<div style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b style="color:var(--text-primary);">${esc(r.name)}</b>
+                <span style="color:#059669;font-size:11.5px;font-weight:600;">· ${r.till && r.till > today ? 'On Leave till ' + esc(dm(r.till)) : 'On Leave today'}${r.half ? ' (half day)' : ''}</span></div>`).join('')}
+              ${absent.slice(0, Math.max(0, 3 - leave.length)).map((n) => `<div style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b style="color:var(--text-primary);">${esc(n)}</b>
+                <span style="color:#dc2626;font-size:11.5px;font-weight:600;">· absent</span></div>`).join('')}
+              ${leave.length + absent.length > 3 ? `<div style="font-size:11.5px;color:var(--text-secondary);">+ ${leave.length + absent.length - 3} more</div>` : ''}
             </div>
             <button type="button" id="db-ol-toggle" class="db-act" style="margin-top:8px;border:none;background:none;padding:0;font-size:12.5px;font-weight:700;color:#059669;cursor:pointer;">View details →</button>
             <div id="db-ol-list" style="display:none;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:150px;overflow-y:auto;">
               ${leave.map((r) => chip('rgba(16,185,129,.08)', 'rgba(16,185,129,.25)',
-                `<b style="color:var(--text-primary);">${esc(r.name)}</b><span style="color:#059669;font-size:11px;font-weight:600;">${esc(r.type)}${r.half ? ' · half day' : ''}</span>${r.backup ? `<span style="color:var(--text-secondary);font-size:11px;">→ ${esc(r.backup)}</span>` : ''}`)).join('')}
+                `<b style="color:var(--text-primary);">${esc(r.name)}</b><span style="color:#059669;font-size:11px;font-weight:600;">${esc(r.type)}${r.half ? ' · half day' : ''}${r.till && r.till > today ? ' · till ' + esc(dm(r.till)) : ''}</span>${r.backup ? `<span style="color:var(--text-secondary);font-size:11px;">→ ${esc(r.backup)}</span>` : ''}`)).join('')}
               ${absent.map((n) => chip('rgba(239,68,68,.07)', 'rgba(239,68,68,.25)',
                 `<b style="color:var(--text-primary);">${esc(n)}</b><span style="color:#dc2626;font-size:11px;font-weight:600;">no leave</span>`)).join('')}
             </div>
