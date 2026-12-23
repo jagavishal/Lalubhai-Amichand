@@ -14,6 +14,14 @@ window.Pages = window.Pages || {};
 
 window.Pages['hr-attendance'] = (() => {
   const H = window.HR;
+  // Hours are stored as decimal hours (8.38 = 8 h 23 min). Shown as "8h 23m":
+  // "8.39" read like 8 h 39 min on the screen (23 Dec 2026).
+  const hm = (v) => {
+    const n = H.num(v);
+    if (!n) return '';
+    const mins = Math.round(n * 60);
+    return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`;
+  };
 
   const now = new Date();
   let _tab = 'me';
@@ -124,11 +132,11 @@ window.Pages['hr-attendance'] = (() => {
       ? `<button id="hra-punch-in" class="btn-primary btn-lg" ${_punching ? 'disabled' : ''}>${_punching ? 'Checking in…' : 'Check In'}</button>`
       : (!outAt
         ? `<button id="hra-punch-out" class="btn-success btn-lg" ${_punching ? 'disabled' : ''}>${_punching ? 'Checking out…' : 'Check Out'}</button>`
-        : `<div style="font-size:13px;color:#15803d;font-weight:600;">Day complete — ${H.num(t.working_hours)} hours</div>`);
+        : `<div style="font-size:13px;color:#15803d;font-weight:600;">Day complete — ${hm(t.working_hours)}</div>`);
 
     const rows = (_me.month || []).map((a) => [
       H.fmtDate(a.att_date), H.fmtTime(a.check_in), H.fmtTime(a.check_out),
-      H.num(a.working_hours) || '—',
+      hm(a.working_hours) || '—',
       a.late_mark ? H.pill('Late', 'warning') : '<span class="hra-nolate">—</span>',
       H.statusPill(a.status),
     ]);
@@ -192,7 +200,7 @@ window.Pages['hr-attendance'] = (() => {
       const r = await H.post('/api/hr/attendance/punch', { type, ...c });
       H.toast(type === 'in'
         ? (r.late ? 'Checked in — marked late' : 'Checked in')
-        : `Checked out — ${r.workingHours} hours`);
+        : `Checked out — ${hm(r.workingHours) || r.workingHours + ' hours'}`);
       await loadMe();
     } catch (e) {
       H.fail(e);
@@ -503,7 +511,7 @@ window.Pages['hr-attendance'] = (() => {
     const punch = data.in || data.out
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
           ${timingChip('In', H.fmtTime(data.in))}${timingChip('Out', H.fmtTime(data.out))}
-          ${timingChip('Hours', H.num(data.hours) ? H.num(data.hours).toFixed(2) : '—')}
+          ${timingChip('Hours', hm(data.hours) || '—')}
           ${data.late ? timingChip('Late', 'Yes', '#b45309') : ''}
         </div>`
       : '<div style="font-size:12px;color:#94a3b8;margin-bottom:12px;">No check-in / check-out recorded for this day.</div>';
@@ -573,7 +581,7 @@ window.Pages['hr-attendance'] = (() => {
         <td style="padding:6px 8px;"><span style="display:inline-block;padding:1px 7px;border-radius:5px;font-size:10.5px;font-weight:700;background:${st.bg};color:${st.fg};">${H.esc(st.label)}${c.leaveType ? ' · ' + H.esc(c.leaveType) : ''}</span></td>
         <td style="padding:6px 8px;white-space:nowrap;">${c.in ? H.fmtTime(c.in) : '—'}</td>
         <td style="padding:6px 8px;white-space:nowrap;">${c.out ? H.fmtTime(c.out) : '—'}</td>
-        <td style="padding:6px 8px;text-align:right;">${H.num(c.hours) ? H.num(c.hours).toFixed(2) : '—'}</td>
+        <td style="padding:6px 8px;text-align:right;">${hm(c.hours) || '—'}</td>
         <td style="padding:6px 8px;color:#b45309;font-weight:700;">${c.late ? 'Late' : ''}</td>
       </tr>`;
     }).join('');
@@ -581,7 +589,7 @@ window.Pages['hr-attendance'] = (() => {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         ${timingChip('Present', String(r.tally.Present + r.tally.Remote), '#15803d')}${timingChip('Absent', String(r.tally.Absent), '#b91c1c')}
         ${timingChip('Leave', String(r.tally.Leave), '#5b21b6')}${timingChip('Late', String(r.tally.late), '#b45309')}
-        ${timingChip('Hours', totalHrs ? totalHrs.toFixed(1) : '—')}
+        ${timingChip('Hours', hm(totalHrs) || '—')}
       </div>
       <div style="overflow:auto;max-height:60vh;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;">
         <thead><tr style="text-align:left;font-size:10.5px;color:#64748b;text-transform:uppercase;letter-spacing:.06em;">
