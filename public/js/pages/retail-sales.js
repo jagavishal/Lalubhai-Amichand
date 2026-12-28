@@ -25,6 +25,7 @@ window.Pages['retail-sales'] = (() => {
   let CREDIT = null;       // /credit for _branch
   let _saved = false;      // show the big "saved" banner once after a save
   let TF = null;           // /api/tally-feed (status + companies)
+  let SUM = null;          // /summary — the tiles on top (each shop + total)
   let TFL = null;          // /api/tally-feed/lines for the chosen company + dates
   let _tfCompany = '', _tfFrom = '', _tfTo = '';
 
@@ -78,6 +79,7 @@ window.Pages['retail-sales'] = (() => {
   }
   async function loadTab() {
     if (!_branch) return;
+    H.api('/api/retail-sales/summary').then((r) => { SUM = r; const el = document.getElementById('rs-sum'); if (el) el.outerHTML = sumStrip(); }).catch(() => {});
     if (_tab === 'entry') DAY = await H.api(`/api/retail-sales/day?branch=${encodeURIComponent(_branch)}&date=${_date}`);
     if (_tab === 'register') MONTH = await H.api(`/api/retail-sales/month?branch=${encodeURIComponent(_branch)}&month=${_month}`);
     if (_tab === 'credit') CREDIT = await H.api(`/api/retail-sales/credit?branch=${encodeURIComponent(_branch)}`);
@@ -133,6 +135,15 @@ window.Pages['retail-sales'] = (() => {
         .rs-tbl .grp { text-align:center; border-left:2px solid #e2e8f0; }
         .rs-tbl td.bl, .rs-tbl th.bl { border-left:2px solid #e2e8f0; }
         .rs-wrap { background:#fff; border:1px solid #e2e8f0; border-radius:12px; overflow:auto; max-height:72vh; }
+        .rs-sum { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:10px; margin-bottom:14px; }
+        .rs-sum .c { border-radius:12px; padding:12px 14px; background:#eff6ff; border:1px solid #dbeafe; }
+        .rs-sum .c.tot { background:#eef2ff; border-color:#c7d2fe; }
+        .rs-sum .c h4 { margin:0 0 8px; font-size:13px; font-weight:800; color:#1e3a8a; display:flex; justify-content:space-between; align-items:baseline; }
+        .rs-sum .c h4 small { font-size:10.5px; font-weight:500; color:#64748b; }
+        .rs-sum .g { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; }
+        .rs-sum .g small { display:block; font-size:10.5px; color:#64748b; text-transform:uppercase; letter-spacing:.04em; }
+        .rs-sum .g b { font-size:16px; color:#0f172a; font-variant-numeric:tabular-nums; }
+        .rs-sum .g b.p { color:#9a3412; }
         @media (max-width: 767px) { .rs-f { grid-template-columns:1fr 120px; } }
         /* The simple entry — big, one column, three languages. */
         .se { max-width:620px; }
@@ -175,6 +186,7 @@ window.Pages['retail-sales'] = (() => {
         }
       </style>
       ${H.header('Daily Report (As per Tally)', 'Each branch\'s day as per Tally: card, UPI, cash and credit sales, bank receipts and physical cash')}
+      ${sumStrip()}
       ${H.tabs('rs', tabs, _tab)}
       ${_branch && (_tab === 'register' || _tab === 'credit') ? `<div class="rs-bar">
         <select id="rs-branch" style="${H.CONTROL}max-width:200px;">${M.branches.map((b) => `<option${b === _branch ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
@@ -185,6 +197,21 @@ window.Pages['retail-sales'] = (() => {
       ${body}
     </div>`;
     bind();
+  }
+
+  /* ── Tiles on top (Saloni ma'am, 28 Dec 2026): as on the CEO Dashboard — each shop
+     and the total, this month and from 1 April; purchases beside sales. ─────── */
+  function sumStrip() {
+    const shops = SUM && SUM.shops;
+    if (!shops || !shops.length) return '<div id="rs-sum"></div>';
+    const s = (k) => shops.reduce((a, x) => a + (Number(x[k]) || 0), 0);
+    const r0 = (v) => '₹ ' + Math.round(Number(v) || 0).toLocaleString('en-IN');
+    const card = (name, x, cls, sub) => `<div class="c ${cls}"><h4>${esc(name)}<small>${sub}</small></h4><div class="g">
+      <div><small>Sales · this month</small><b>${r0(x.mtd)}</b></div><div><small>Sales · from 1 Apr</small><b>${r0(x.fy)}</b></div>
+      <div><small>Purchases · this month</small><b class="p">${r0(x.mtdPurchases)}</b></div><div><small>Purchases · from 1 Apr</small><b class="p">${r0(x.fyPurchases)}</b></div></div></div>`;
+    const tot = { mtd: s('mtd'), fy: s('fy'), mtdPurchases: s('mtdPurchases'), fyPurchases: s('fyPurchases') };
+    return `<div class="rs-sum" id="rs-sum">${shops.map((x) => card(x.branch, x, '', x.lastDay ? 'till ' + H.fmtDate(x.lastDay) : 'no entries')).join('')}
+      ${shops.length > 1 ? card('Total', tot, 'tot', 'all shops') : ''}</div>`;
   }
 
   /* ── Daily entry ──────────────────────────────────────────────────── */
@@ -285,16 +312,18 @@ window.Pages['retail-sales'] = (() => {
     { g: 'Paytm / UPI', cols: [['upi_sales', 'Sales'], ['upi_received', 'Recd in Bank'], ['upi_charge', 'Bal / Charge']] },
     { g: 'Cash', cols: [['cash_sales', 'Sales'], ['cash_received', 'Cash Recd'], ['sales_return', 'Return'], ['cash_expense', 'Expense'], ['cash_deposit', 'Deposited'], ['cash_close', 'Balance (Physical)']] },
     { g: 'Credit Sales', cols: [['party', 'Party'], ['credit_sales', 'Sales'], ['credit_received', 'Received'], ['credit_close', 'Balance']] },
+    // Saloni ma'am, 28 Dec 2026: the day's purchases from Tally (bill total) at the end.
+    { g: 'Purchases', cols: [['purchases', 'Purchases'], ['purchase_return', 'Return'], ['fy_purchases', 'Cumulative (from 1 Apr)']] },
   ];
   function registerTab() {
     const m = MONTH;
     const v = (d, k) => {
       if (k === 'party') return esc(d.credit.map((c) => c.party).join(' / '));
-      if (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales') return n0(d[k]);
+      if (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' || k === 'fy_purchases') return n0(d[k]);
       if (!d.entered && !d.credit.length) return '<span style="color:#cbd5e1;">·</span>';
       return n0(d[k]);
     };
-    const tot = (k) => (k === 'party' ? '' : k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' ? n0(m.days[m.days.length - 1][k]) : n0(m.totals[k]));
+    const tot = (k) => (k === 'party' ? '' : k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' || k === 'fy_purchases' ? n0(m.days[m.days.length - 1][k]) : n0(m.totals[k]));
     return `<div class="rs-wrap"><table class="rs-tbl">
       <thead><tr><th rowspan="2">Date</th>${REG.map((g) => `<th class="grp" colspan="${g.cols.length}">${esc(g.g)}</th>`).join('')}</tr>
         <tr>${REG.map((g) => g.cols.map(([, l], i) => `<th class="${i === 0 ? 'bl' : ''}" style="top:28px;">${esc(l)}</th>`).join('')).join('')}</tr></thead>
@@ -316,7 +345,7 @@ window.Pages['retail-sales'] = (() => {
     reg.push(['Opening', ...cols.map(([k]) => (k === 'cash_close' ? m.days[0].cash_open : k === 'credit_close' ? m.days[0].credit_open : ''))]);
     for (const d of m.days) {
       reg.push([d.day, ...cols.map(([k]) => (k === 'party' ? d.credit.map((c) => c.party).join(' / ')
-        : (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' || d.entered || d.credit.length) ? (d[k] ?? '') : ''))]);
+        : (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' || k === 'fy_purchases' || d.entered || d.credit.length) ? (d[k] ?? '') : ''))]);
     }
     const ws2 = XLSX.utils.aoa_to_sheet(reg);
     ws2['!cols'] = [{ wch: 12 }, ...cols.map(([k]) => ({ wch: k === 'party' ? 30 : 13 }))];

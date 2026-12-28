@@ -287,6 +287,10 @@ function mountRetailSales(app, ctx) {
     };
   }));
 
+  // The tiles on top of the page (Saloni ma'am, 28 Dec 2026): the same totals the CEO Dashboard
+  // shows — each shop and both together, this month and from 1 April — plus purchases.
+  app.get('/api/retail-sales/summary', requireAuth, route(null, async () => ({ shops: await summary() })));
+
   // A month, every day of it (blank days too) — both report layouts use this.
   app.get('/api/retail-sales/month', requireAuth, route(null, async (req) => {
     const branch = await branchIn(req.query.branch);
@@ -521,7 +525,8 @@ function mountRetailSales(app, ctx) {
       const inFy = last && fyStart(last.day) === fyStart(today);
       const credit = list.length ? last.credit_close : 0;
       out.push({ branch, lastDay: last ? last.day : null, mtd: inMonth ? last.mtd_sales : 0, fy: inFy ? last.fy_sales : 0,
-        today: last && last.day === today ? last.total_sales : null, creditOutstanding: credit, cash: last ? last.cash_close : null });
+        today: last && last.day === today ? last.total_sales : null, creditOutstanding: credit, cash: last ? last.cash_close : null,
+        mtdPurchases: inMonth ? last.mtd_purchases : 0, fyPurchases: inFy ? last.fy_purchases : 0 });
     }
     return out;
   }

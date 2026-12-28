@@ -101,7 +101,7 @@ function toVouchers(lines) {
 function dayFigures(vouchers, knownParties) {
   const days = new Map();
   const D = (d) => {
-    if (!days.has(d)) days.set(d, { f: { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0 }, credit: new Map(), vouchers: 0 });
+    if (!days.has(d)) days.set(d, { f: { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0, purchases: 0, purchase_return: 0 }, credit: new Map(), vouchers: 0 });
     return days.get(d);
   };
   const credit = (x, party, k, amt) => { const c = x.credit.get(party) || { sale: 0, received: 0 }; c[k] = r2(c[k] + amt); x.credit.set(party, c); };
@@ -122,6 +122,20 @@ function dayFigures(vouchers, knownParties) {
     if (v.legs.some((g) => g.dr && isReturnLedger(g.ledger))) {           // a sales return
       x.f.sales_return = r2(x.f.sales_return + sum('cash', 'cr'));
       continue;
+    }
+    // Purchases (Saloni ma'am, 28 Dec 2026): the bill total = the supplier's leg (GST included,
+    // as sales are); a Debit Note (goods sent back) = purchase return. A purchase paid in cash
+    // still goes on below, so the cash it took leaves the cash balance.
+    const isPurLedger = (g) => /purchase/i.test(g.ledger);
+    const partyAmt = (side) => r2(v.legs.filter((g) => g.role !== 'round' && g.role !== 'tax' && !isPurLedger(g)).reduce((a, g) => a + g[side], 0));
+    const otherSide = (side) => r2(v.legs.filter((g) => g.role !== 'round').reduce((a, g) => a + g[side], 0));
+    if (/debit\s*note/i.test(v.vtype || '') || v.legs.some((g) => g.cr && isPurLedger(g))) {
+      x.f.purchase_return = r2(x.f.purchase_return + (partyAmt('dr') || otherSide('dr')));
+      continue;
+    }
+    if (/purchase/i.test(v.vtype || '') || v.legs.some((g) => g.dr && isPurLedger(g))) {
+      x.f.purchases = r2(x.f.purchases + (partyAmt('cr') || otherSide('cr')));
+      if (!v.legs.some((g) => g.role === 'cash' || g.role === 'bank')) continue;
     }
     const cardCr = sum('card', 'cr'), upiCr = sum('upi', 'cr'), bankDr = sum('bank', 'dr');
     if ((cardCr || upiCr) && bankDr) {                                     // card / UPI money reaching the bank (net of charges)
