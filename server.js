@@ -9227,7 +9227,10 @@ app.get('/api/po-creation/items', requireAuth, async (req, res) => {
     // catalog rows from a blank/focus search (see po-creation.js's runSearch,
     // fired on focus too) once a format held more items than that. The whole
     // point of this endpoint is "everything in the sheet", so return it all.
-    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)) : rows;
+    // Codes also match with the spaces ignored: "ALC - 10.0/1.219 - s" typed
+    // by hand is the catalog's "ALC-10.0/1.219-s" (28 Dec 2026).
+    const qt = q.replace(/\s+/g, '');
+    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || (qt && r.code.toLowerCase().replace(/\s+/g, '').includes(qt))) : rows;
     return res.json(matches);
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });
@@ -10424,7 +10427,10 @@ app.get('/api/pr-creation/items', requireAuth, async (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const rows = await _loadPrItemCatalog(format);
     // No cap — see the matching comment on /api/po-creation/items above.
-    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)) : rows;
+    // Codes also match with the spaces ignored: "ALC - 10.0/1.219 - s" typed
+    // by hand is the catalog's "ALC-10.0/1.219-s" (28 Dec 2026).
+    const qt = q.replace(/\s+/g, '');
+    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || (qt && r.code.toLowerCase().replace(/\s+/g, '').includes(qt))) : rows;
     return res.json(matches);
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });
@@ -11379,7 +11385,10 @@ app.get('/api/grn-creation/items', requireAuth, async (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const rows = await _loadPoItemCatalog('PurchaseOrder');
     // No cap — see the matching comment on /api/po-creation/items above.
-    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q)) : rows;
+    // Codes also match with the spaces ignored: "ALC - 10.0/1.219 - s" typed
+    // by hand is the catalog's "ALC-10.0/1.219-s" (28 Dec 2026).
+    const qt = q.replace(/\s+/g, '');
+    const matches = q ? rows.filter(r => r.code.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || (qt && r.code.toLowerCase().replace(/\s+/g, '').includes(qt))) : rows;
     return res.json(matches);
   } catch (e) { return res.status(500).json({ error: e.message }); }
 });

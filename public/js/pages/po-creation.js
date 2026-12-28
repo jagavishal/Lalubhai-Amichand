@@ -647,8 +647,13 @@ window.Pages['po-creation'] = (() => {
       const res = await fetch('/api/po-creation/items?format=' + encodeURIComponent(_format) + '&q=' + encodeURIComponent(q));
       if (!res.ok) return;
       const matches = await res.json();
-      const exact = matches.find(m => m.code.toLowerCase() === q.toLowerCase());
+      // Spaces don't count ("ALC - 10.0/1.219 - s" = "ALC-10.0/1.219-s"), and
+      // the input then takes the catalog's own spelling so the PO saves it.
+      const tight = (x) => String(x || '').toLowerCase().replace(/\s+/g, '');
+      const exact = matches.find(m => m.code.toLowerCase() === q.toLowerCase()) || matches.find(m => tight(m.code) === tight(q));
       if (!exact) return;
+      const codeInput = row.querySelector('.poc-item-code');
+      if (codeInput && !codeInput.readOnly && codeInput.value.trim() === q && exact.code !== q) codeInput.value = exact.code;
       // A "Manual spec" box line keeps its inputs; the catalog is only remembered.
       if (_isBox()) row._bsCat = window.BoxSpec.fromCatalog(exact.spec || exact);
       if (row.dataset.bsManual === '1') return;
