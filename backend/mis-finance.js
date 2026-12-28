@@ -780,6 +780,7 @@ function statements(t, from, to, names = {}) {
     ...withDetail('purchases', 'Purchases', pl('purchases')),
     ...withDetail('direct_exp', 'Direct Expenses', pl('direct_exp')),
     ...withDetail('direct_wages', 'Wages / Labour (Direct)', pl('direct_wages')),
+    ['t', 'Total Direct Expenses', r2(pl('direct_exp') + pl('direct_wages'))],
     ['stock', 'Less: Closing Stock', r2(-closingStock)],
     ['t', 'Cost of Goods Sold', r2(cogs)],
     ['T', 'Gross Profit', r2(gp)],
@@ -939,7 +940,8 @@ function consoOf(cols, inputs, days) {
   // The HO's "Legal and Professional Fees (ISD)" income is the legal fees it
   // passes on to the divisions. The Conso charges those out as its own Legal
   // Fees line, so that income is left out of the HO's Indirect Incomes
-  // (Jayesh, 28 Dec 2026, as in his Conso sheet: Others 30,97,471 − 52,178).
+  // (Jayesh, 28 Dec 2026, as in his Conso sheet: Others 30,97,471 − 52,178)
+  // and the same amount out of Export's indirect expenses (below).
   const ISD_RE = /legal\s*(and|&)?\s*prof/i;
   const isdOf = (F) => {
     let on = false, sum = 0;
@@ -959,6 +961,13 @@ function consoOf(cols, inputs, days) {
       isd: isHO(c.division) ? isdOf(F) : 0,
     };
   }
+  // The same ISD amount comes off the Export division's indirect expenses —
+  // its "Legal & Professional Fees @ 18%" ledger holds it, but only that
+  // part, so the amount is the HO's ISD income, not the ledger (Jayesh,
+  // 28 Dec 2026). Both sides drop, so the Total Net Profit is unchanged.
+  const hoIsd = ho ? v[ho.division].isd : 0;
+  const exp = ops.find((c) => /^export/i.test(c.division));
+  if (exp && hoIsd) v[exp.division].ie = round2(v[exp.division].ie - hoIsd);
   const n = (x) => Number(x) || 0;
   const alloc = {}, mgmt = {};
   for (const d of divs) { alloc[d] = isHO(d) ? 0 : n(inputs.alloc?.[d]); mgmt[d] = isHO(d) ? 0 : n(inputs.mgmt?.[d]); }
