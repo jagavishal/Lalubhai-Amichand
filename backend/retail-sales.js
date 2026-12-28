@@ -75,6 +75,10 @@ const FIELDS = ['tally_sales', 'card_sales', 'card_received', 'upi_sales', 'upi_
 const TALLY_SHEET = '1RFFJtgQ6h_tpfRFQWBuI37F71ifV6gYzyVcnZ46Ubn4';   // per-branch tabs, a row per day
 const DAILY_SHEET = '1K1V50dab-YYtkDB5Vs9CgmqWAL70FQOhicjldzNhKl4';   // Satellite, a month per tab
 const OPENING_KEY = 'retail_sales_opening';
+// Credit lines that count. On a day Tally has filled, the receipts come from Tally, so an older
+// "Settled" line (typed on the Credit Sale tab or imported) would count the same money twice —
+// it is kept in the table but left out (Tally backfill to 1 April, 28 Dec 2026).
+const CREDIT_COUNTED = `NOT (COALESCE(c.note, '') LIKE 'Settled%' AND EXISTS (SELECT 1 FROM retail_daily d WHERE d.branch = c.branch AND d.day = c.day AND d.source = 'tally'))`;
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -270,7 +274,7 @@ function mountRetailSales(app, ctx) {
   async function branchDays(branch, to) {
     const [rows, credit, opening] = await Promise.all([
       q('SELECT * FROM retail_daily WHERE branch = $1 AND day <= $2 ORDER BY day', [branch, to]),
-      q('SELECT * FROM retail_credit WHERE branch = $1 AND day <= $2 ORDER BY day, id', [branch, to]),
+      q(`SELECT c.* FROM retail_credit c WHERE c.branch = $1 AND c.day <= $2 AND ${CREDIT_COUNTED} ORDER BY c.day, c.id`, [branch, to]),
       readOpening(),
     ]);
     return { ...computeDays(rows, credit, opening[branch] || null), opening: opening[branch] || null };
@@ -400,7 +404,7 @@ function mountRetailSales(app, ctx) {
   // running balance (which also carries the opening credit balance).
   app.get('/api/retail-sales/credit', requireAuth, route(null, async (req) => {
     const branch = await branchIn(req.query.branch);
-    const rows = await q('SELECT * FROM retail_credit WHERE branch = $1 ORDER BY day, id', [branch]);
+    const rows = await q(`SELECT c.* FROM retail_credit c WHERE c.branch = $1 AND ${CREDIT_COUNTED} ORDER BY c.day, c.id`, [branch]);
     const opening = (await readOpening())[branch] || null;
     const parties = new Map();
     for (const r of rows) {
@@ -498,6 +502,7 @@ function mountRetailSales(app, ctx) {
     if (!ISO_RE.test(day)) bad('Choose the date the money came');
     const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     if (day > istToday) bad('That date is in the future');
+    await refuseIfTally(branch, day);
     const party = String(b.party || '').trim().slice(0, 255) || bad('Write the party name');
     const amount = num(b.amount);
     if (!(amount > 0)) bad('Write the amount received');
