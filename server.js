@@ -9735,6 +9735,21 @@ app.post('/api/po-creation', requireAuth, sheetSerialised('po', async (req, res)
     // The template's item block grows to fit (see _withItemRows); the only
     // ceiling left is what one log row can store.
     if (cleanItems.length > TEMPLATE_MAX_ITEM_LINES) return res.status(400).json({ error: `A PO can hold up to ${TEMPLATE_MAX_ITEM_LINES} item lines and ${cleanItems.length} were sent. Split it across more than one PO.` });
+    // A hand-typed code with spaces ("ALC - 10.0/1.219 - s") is written as the
+    // catalog's own spelling ("ALC-10.0/1.219-s"): the template's VLOOKUPs
+    // match it exactly, and the PO came out with no description (28 Dec 2026).
+    if (keyField === 'itemCode') {
+      try {
+        const tight = (x) => String(x || '').toLowerCase().replace(/\s+/g, '');
+        const byTight = new Map();
+        for (const c of await _loadPoItemCatalog(cfg.tabName)) { const k = tight(c.code); if (k && !byTight.has(k)) byTight.set(k, c.code); }
+        cleanItems = cleanItems.map(it => {
+          const code = String(it.itemCode || '').trim();
+          const canon = byTight.get(tight(code));
+          return canon && canon !== code ? { ...it, itemCode: canon } : it;
+        });
+      } catch (e) { console.error('[po-creation] item code tidy skipped:', e.message); }
+    }
 
     // Same user re-submitting the identical PO (a timed-out first attempt, a
     // double-fired submit) gets the first create's result back, not a second PO.
