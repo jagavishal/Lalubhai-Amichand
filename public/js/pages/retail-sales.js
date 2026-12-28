@@ -193,7 +193,11 @@ window.Pages['retail-sales'] = (() => {
     const d = DAY;
     const e = d.entry || {};
     const filled = e.entered || (e.credit && e.credit.length);
-    const val = (k) => (filled ? (k === 'tally_sales' ? (e[k] ?? '') : (e[k] || '')) : (k === 'cash_expense' && d.logged_cash_expense ? d.logged_cash_expense : ''));
+    // Jayesh sir, 28 Dec 2026: the Register comes from Tally only — no expense-tracker prefill,
+    // and a day Tally has filled is read-only here (change it in Tally).
+    const val = (k) => (filled ? (k === 'tally_sales' ? (e[k] ?? '') : (e[k] || '')) : '');
+    const tally = e.source === 'tally';
+    const ro = tally ? ' disabled' : '';
     const lines = e.credit && e.credit.length ? e.credit : [];
     const today = istToday();
     return `<div class="se">
@@ -205,27 +209,28 @@ window.Pages['retail-sales'] = (() => {
         <button type="button" id="rs-next" title="Next day" ${_date >= today ? 'disabled' : ''}>▶</button>
       </div>
       ${_saved ? `<div class="se-note" style="background:#dcfce7;border:2px solid #16a34a;color:#14532d;font-weight:800;font-size:17px;text-align:center;">✓ Saved</div>` : ''}
-      ${!_saved && filled ? `<div class="se-note" style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;">This day is already filled. Change a number and press Save again.</div>` : ''}
+      ${tally ? `<div class="se-note" style="background:#f0fdf4;border:2px solid #16a34a;color:#14532d;"><b>From Tally</b> — ${esc(e.note || '')}. To change a figure, change it in Tally; it comes here within 15 minutes.</div>`
+        : !_saved && filled ? `<div class="se-note" style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;">This day is already filled. Change a number and press Save again.</div>` : ''}
       ${d.before_opening ? `<div class="se-note" style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;">Before the opening balance date — this day does not change the cash.</div>` : ''}
       <div id="rs-entry">
         ${FIELDS.map((g) => `<div class="se-group" style="border-left-color:${g.colour};">
           <h3 style="color:${g.colour};">${esc(g.group[0])}</h3>
           ${g.items.map(([k, en]) => `<div class="se-row"><label for="rs-${k}">${esc(en)}</label>
-            <input id="rs-${k}" data-f="${k}" class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(val(k))}" /></div>`).join('')}
+            <input id="rs-${k}" data-f="${k}" class="se-in" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0" value="${esc(val(k))}"${ro} /></div>`).join('')}
         </div>`).join('')}
         <div class="se-group" style="border-left-color:#7c3aed;">
           <h3 style="color:#7c3aed;">Credit Sale</h3>
           <datalist id="rs-parties">${(d.parties || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
           <div id="rs-credit">${lines.map(creditRow).join('')}</div>
-          <button type="button" class="se-add" id="rs-add-credit">+ Add party</button>
+          ${tally ? '' : '<button type="button" class="se-add" id="rs-add-credit">+ Add party</button>'}
         </div>
         <div class="se-sum" id="rs-calc"></div>
-        <button type="button" class="se-save" id="rs-save">Save</button>
+        ${tally ? '' : '<button type="button" class="se-save" id="rs-save">Save</button>'}
         ${M.admin ? `<details class="se-admin"><summary style="cursor:pointer;color:#64748b;">Admin options</summary>
           <div class="rs-card" style="margin-top:8px;">
             <div style="font-size:12.5px;color:#475569;margin-bottom:8px;">Card bank charge: <b id="rs-charge-card"></b> · UPI bank charge: <b id="rs-charge-upi"></b> · Difference from Tally: <b id="rs-tally-diff"></b></div>
             ${H.textarea('rs-note', 'Note', e.note || '', { rows: 2 })}
-            ${e.entered ? '<button class="btn-secondary btn-sm" id="rs-del" style="color:#dc2626;margin-top:8px;">Delete this day</button>' : ''}
+            ${e.entered && !tally ? '<button class="btn-secondary btn-sm" id="rs-del" style="color:#dc2626;margin-top:8px;">Delete this day</button>' : ''}
           </div></details>` : ''}
       </div>
     </div>`;
@@ -274,7 +279,8 @@ window.Pages['retail-sales'] = (() => {
   const REG = [
     // One sales column (Shravan, 20 Nov 2026): the Tally amount, called
     // Total Sales — the extra computed "Total" column is gone.
-    { g: 'Sales', cols: [['tally_sales', 'Total Sales']] },
+    // + the running total from 1 April (Saloni ma'am via Jayesh sir, 28 Dec 2026: "April se abhi tak ka sale").
+    { g: 'Sales', cols: [['tally_sales', 'Total Sales'], ['fy_sales', 'Cumulative (from 1 Apr)']] },
     { g: 'Credit Card', cols: [['card_sales', 'Sales'], ['card_received', 'Recd in Bank'], ['card_charge', 'Bal / Charge']] },
     { g: 'Paytm / UPI', cols: [['upi_sales', 'Sales'], ['upi_received', 'Recd in Bank'], ['upi_charge', 'Bal / Charge']] },
     { g: 'Cash', cols: [['cash_sales', 'Sales'], ['cash_received', 'Cash Recd'], ['sales_return', 'Return'], ['cash_expense', 'Expense'], ['cash_deposit', 'Deposited'], ['cash_close', 'Balance (Physical)']] },
@@ -284,11 +290,11 @@ window.Pages['retail-sales'] = (() => {
     const m = MONTH;
     const v = (d, k) => {
       if (k === 'party') return esc(d.credit.map((c) => c.party).join(' / '));
-      if (k === 'cash_close' || k === 'credit_close') return n0(d[k]);
+      if (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales') return n0(d[k]);
       if (!d.entered && !d.credit.length) return '<span style="color:#cbd5e1;">·</span>';
       return n0(d[k]);
     };
-    const tot = (k) => (k === 'party' ? '' : k === 'cash_close' || k === 'credit_close' ? n0(m.days[m.days.length - 1][k]) : n0(m.totals[k]));
+    const tot = (k) => (k === 'party' ? '' : k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' ? n0(m.days[m.days.length - 1][k]) : n0(m.totals[k]));
     return `<div class="rs-wrap"><table class="rs-tbl">
       <thead><tr><th rowspan="2">Date</th>${REG.map((g) => `<th class="grp" colspan="${g.cols.length}">${esc(g.g)}</th>`).join('')}</tr>
         <tr>${REG.map((g) => g.cols.map(([, l], i) => `<th class="${i === 0 ? 'bl' : ''}" style="top:28px;">${esc(l)}</th>`).join('')).join('')}</tr></thead>
@@ -310,7 +316,7 @@ window.Pages['retail-sales'] = (() => {
     reg.push(['Opening', ...cols.map(([k]) => (k === 'cash_close' ? m.days[0].cash_open : k === 'credit_close' ? m.days[0].credit_open : ''))]);
     for (const d of m.days) {
       reg.push([d.day, ...cols.map(([k]) => (k === 'party' ? d.credit.map((c) => c.party).join(' / ')
-        : (k === 'cash_close' || k === 'credit_close' || d.entered || d.credit.length) ? (d[k] ?? '') : ''))]);
+        : (k === 'cash_close' || k === 'credit_close' || k === 'fy_sales' || d.entered || d.credit.length) ? (d[k] ?? '') : ''))]);
     }
     const ws2 = XLSX.utils.aoa_to_sheet(reg);
     ws2['!cols'] = [{ wch: 12 }, ...cols.map(([k]) => ({ wch: k === 'party' ? 30 : 13 }))];
@@ -382,14 +388,14 @@ window.Pages['retail-sales'] = (() => {
             ${x.error ? `<div style="color:#b91c1c;margin-top:4px;">${esc(x.error)}</div>` : ''}
             ${stale && !x.error ? `<div style="color:#b45309;margin-top:4px;">Not heard from in a while — is the computer on and logged in?</div>` : ''}
             ${x.open ? `<div style="color:#64748b;margin-top:4px;">Open in Tally: ${x.open.map(esc).join(' · ') || 'none'}</div>` : ''}
-            ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span>${r.register ? (r.register.error ? `<div style="color:#b91c1c;">Register not filled: ${esc(r.register.error)}</div>` : `<div style="color:#16a34a;">→ Register ${esc(r.register.branch)}: ${r.register.filled} days filled${r.register.skipped ? ` · ${r.register.skipped} days typed by hand kept` : ''}</div>`) : ''}</div>`).join('')}
+            ${Object.entries(x.companies || {}).map(([c, r]) => `<div style="color:#334155;margin-top:2px;">${esc(c)}: ${r.vouchers} vouchers, ${H.fmtDate(r.from)} → ${H.fmtDate(r.to)} <span style="color:#94a3b8;">(${esc(ago(r.at))})</span>${r.register ? (r.register.error ? `<div style="color:#b91c1c;">Register not filled: ${esc(r.register.error)}</div>` : `<div style="color:#16a34a;">→ Register ${esc(r.register.branch)}: ${r.register.filled} days filled from Tally</div>`) : ''}</div>`).join('')}
           </div>`; }).join('')}
     </div>`;
     const setup = `<div class="rs-card"><h3>Set up a Tally computer</h3>
       <ol style="font-size:12.5px;color:#334155;line-height:1.7;margin:0 0 10px;padding-left:18px;">
         <li>On the computer where Tally runs: Tally → F1 Help → Settings → Connectivity → TallyPrime acts as <b>Both</b>, port <b>9000</b>.</li>
         <li>Download the setup file below and copy it to that computer. <b>Tally Cloud:</b> run it inside the Tally Cloud window (that is where Tally runs), or on any office PC and type the Tally address when it asks (e.g. 103.196.187.93:9001).</li>
-        <li>Double-click it there once. It adds a Windows task that sends Tally's vouchers here every 15 minutes (read only — nothing changes in Tally) and fills the Register: card / UPI sale and money in bank, cash sale, return, deposit, cash received, credit. Cash expense comes from Retail Expenses when Tally has none. A day saved by hand in Daily Entry is not overwritten.</li>
+        <li>Double-click it there once. It adds a Windows task that sends Tally's vouchers here every 15 minutes (read only — nothing changes in Tally) and fills the Register: card / UPI sale and money in bank, cash sale, return, deposit, cash received, credit. Every figure comes from Tally only (cash expense too); a day Tally has filled can't be changed in Daily Entry.</li>
       </ol>
       <a class="btn-primary btn-sm" href="/api/tally-feed/setup.cmd" download>Download setup (tally-setup.cmd)</a>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:14px;font-size:12.5px;">

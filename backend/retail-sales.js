@@ -253,6 +253,12 @@ function mountRetailSales(app, ctx) {
     };
   }
 
+  // A day the Tally Data agent filled belongs to Tally (Jayesh sir, 28 Dec 2026) — see backend/tally-feed.js.
+  async function refuseIfTally(branch, day) {
+    const r = await q(`SELECT source FROM retail_daily WHERE branch = $1 AND day = $2`, [branch, day]);
+    if (r.length && r[0].source === 'tally') bad(`${branch} ${day} comes from Tally — change it in Tally, it updates here within 15 minutes`);
+  }
+
   async function branchIn(v) {
     const list = await branches();
     const b = list.find((x) => x.toLowerCase() === String(v || '').trim().toLowerCase());
@@ -345,6 +351,7 @@ function mountRetailSales(app, ctx) {
     if (!ISO_RE.test(day)) bad('Choose the date');
     const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     if (day > istToday) bad('That date is in the future');
+    await refuseIfTally(branch, day);
     const f = {};
     for (const k of FIELDS) {
       const v = b[k];
@@ -379,6 +386,7 @@ function mountRetailSales(app, ctx) {
     const branch = await branchIn(req.query.branch);
     const day = String(req.query.date || '');
     if (!ISO_RE.test(day)) bad('Choose the date');
+    await refuseIfTally(branch, day);
     await q('DELETE FROM retail_credit WHERE branch = $1 AND day = $2', [branch, day]);
     await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, day]);
     return { ok: true };

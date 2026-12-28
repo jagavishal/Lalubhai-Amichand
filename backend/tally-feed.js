@@ -22,10 +22,11 @@
    also fills retail_daily / retail_credit for the branch whose name is in
    the company name (Satellite, Bopal) — see dayFigures() for which Tally
    entry goes to which column. A day saved by hand in the ERP (source
-   'erp') or imported from the sheet ('sheet') is left alone; only empty
-   days and days Tally filled before ('tally') are written. Cash expense:
-   Tally's own cash payments, or when Tally has none that day, the Cash
-   expenses logged on the Retail Dashboard (retail_expenses).
+   'erp') or imported from the sheet ('sheet') is overwritten too: since
+   28 Dec 2026 (Jayesh sir) every figure of a day Tally has read comes from
+   Tally only, and the Daily Entry form refuses those days. Cash expense =
+   Tally's cash payments only (Freight Outward, Staff …) — no longer the
+   Retail Dashboard's expense tracker.
 
    app_config: tally_feed_key (the agent's key), tally_feed_status (last
    run per computer and company), tally_feed_backfill (days asked for
@@ -237,21 +238,17 @@ function mountTallyFeed(app, ctx) {
     const known = (await q(`SELECT DISTINCT party FROM retail_credit WHERE branch = $1 AND party <> ''`, [branch])).map((r) => r.party);
     const days = dayFigures(toVouchers(lines), known);
     const kept = new Map((await q('SELECT day, source FROM retail_daily WHERE branch = $1 AND day >= $2 AND day <= $3', [branch, from, to])).map((r) => [dOut(r.day), r.source]));
-    let logged = new Map();
-    try {
-      logged = new Map((await q(`SELECT entry_date AS day, SUM(amount) AS s FROM retail_expenses WHERE branch_name = $1 AND entry_date >= $2 AND entry_date <= $3 AND payment_type = 'Cash' GROUP BY entry_date`, [branch, from, to]))
-        .map((r) => [dOut(r.day), r2(r.s)]));
-    } catch { /* no expense table yet */ }
-    let filled = 0, skipped = 0;
+    let filled = 0, replaced = 0;
     for (let d = from; d <= to; d = addDays(d, 1)) {
       const src = kept.get(d);
-      if (src && src !== 'tally') { skipped++; continue; }        // typed in the ERP or from the sheet: left alone
       const x = days.get(d);
-      await q(`DELETE FROM retail_credit WHERE branch = $1 AND day = $2 AND source = 'tally'`, [branch, d]);
-      if (!x && !logged.get(d)) { if (src) await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, d]); continue; }
-      const f = x ? { ...x.f } : { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0 };
-      let note = `Tally: ${x ? x.vouchers : 0} voucher${x && x.vouchers === 1 ? '' : 's'}`;
-      if (!f.cash_expense && logged.get(d)) { f.cash_expense = logged.get(d); note += ' · cash expense from Retail Expenses'; }
+      // Tally owns the day (Jayesh sir, 28 Dec 2026: "jo bhi data hai vo sab Tally se hi aana chahiye"):
+      // whatever was typed or imported for it goes. Credit settlements made on the Credit Sale tab stay.
+      await q(`DELETE FROM retail_credit WHERE branch = $1 AND day = $2 AND (note IS NULL OR note NOT LIKE 'Settled%')`, [branch, d]);
+      if (!x) { if (src) await q('DELETE FROM retail_daily WHERE branch = $1 AND day = $2', [branch, d]); continue; }
+      if (src && src !== 'tally') replaced++;
+      const f = { ...x.f };
+      const note = `Tally: ${x.vouchers} voucher${x.vouchers === 1 ? '' : 's'}`;
       if (!f.tally_sales) f.tally_sales = null;
       const keys = Object.keys(f), vals = keys.map((k) => f[k]);
       const ph = keys.map((_, i) => `$${i + 3}`).join(',');
@@ -259,12 +256,12 @@ function mountTallyFeed(app, ctx) {
       await q(`INSERT INTO retail_daily (branch, day, ${keys.join(', ')}, note, source, updated_by, updated_at) VALUES ($1,$2,${ph},$${keys.length + 3},'tally','Tally',NOW())
                ON CONFLICT (branch, day) DO UPDATE SET ${set}, note=$${keys.length * 2 + 4}, source='tally', updated_by='Tally', updated_at=NOW()`,
         [branch, d, ...vals, note, ...vals, note]);
-      for (const [party, c] of (x ? x.credit : new Map())) {
+      for (const [party, c] of x.credit) {
         await q(`INSERT INTO retail_credit (branch, day, party, sale, received, note, source) VALUES ($1,$2,$3,$4,$5,'','tally')`, [branch, d, party.slice(0, 255), c.sale, c.received]);
       }
       filled++;
     }
-    return { branch, filled, skipped };
+    return { branch, filled, replaced };
   }
 
   /* ── Page ─────────────────────────────────────────────────────────── */
