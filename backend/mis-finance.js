@@ -786,8 +786,11 @@ function statements(t, from, to, names = {}) {
     ['pct', 'Gross Profit %', div0(gp * 100, revenue)],
     ...withDetail('other_income', 'Other Income', pl('other_income')),
     ...withDetail('interest_income', 'Interest Income', pl('interest_income')),
+    // Subtotals so each block ties to Tally at a glance (Jayesh, 28 Dec 2026).
+    ['t', 'Total Indirect Income', r2(otherInc)],
     ...withDetail('employee_cost', 'Salary & Staff Cost', pl('employee_cost')),
     ...withDetail('indirect_exp', 'Other Indirect Expenses', pl('indirect_exp')),
+    ['t', 'Total Indirect Expenses', r2(opex)],
     ['T', 'EBITDA', r2(ebitda)],
     ['pct', 'EBITDA %', div0(ebitda * 100, revenue)],
     ...withDetail('depreciation', 'Depreciation', dep),
@@ -933,12 +936,27 @@ function consoOf(cols, inputs, days) {
   const divs = cols.map((c) => c.division);
   const ops = cols.filter((c) => !isHO(c.division));
   const ho = cols.find((c) => isHO(c.division));
+  // The HO's "Legal and Professional Fees (ISD)" income is the legal fees it
+  // passes on to the divisions. The Conso charges those out as its own Legal
+  // Fees line, so that income is left out of the HO's Indirect Incomes
+  // (Jayesh, 28 Dec 2026, as in his Conso sheet: Others 30,97,471 − 52,178).
+  const ISD_RE = /legal\s*(and|&)?\s*prof/i;
+  const isdOf = (F) => {
+    let on = false, sum = 0;
+    for (const l of F || []) {
+      if (l[0] === 'H') on = /^Indirect Incomes$/.test(String(l[1] || ''));
+      else if (on && l[0] === 'l' && ISD_RE.test(String(l[1] || ''))) sum += Number(l[2]) || 0;
+      else if (on && l[0] !== 'l') on = false;
+    }
+    return sum;
+  };
   const v = {};
   for (const c of cols) {
     const F = c.F;
     v[c.division] = {
       rev: pick(F, /^Sales$/), gp: pick(F, /^Gross Profit$/), ii: pick(F, /^Indirect Incomes$/),
       ie: pick(F, /^Total Indirect Expenses$/) - pick(F, /^Unadjusted Forex/),
+      isd: isHO(c.division) ? isdOf(F) : 0,
     };
   }
   const n = (x) => Number(x) || 0;
@@ -951,20 +969,19 @@ function consoOf(cols, inputs, days) {
   // Shared by Gross Profit, among the operating divisions with a profit.
   const gpBase = ops.reduce((a, c) => a + Math.max(0, v[c.division].gp), 0);
   const share = (d, amt) => (isHO(d) || !gpBase ? 0 : round2(amt * Math.max(0, v[d].gp) / gpBase));
-  // opsTotal: the Total column adds the operating divisions only — the HO
-  // rows below are a transfer, so the HO column carries them as a minus.
-  const row = (label, f, kind = '', opsTotal = false) => {
+  const row = (label, f, kind = '') => {
     const vals = divs.map((d) => round2(f(d)));
-    return [kind, label, vals, round2(vals.reduce((a, x, i) => a + (opsTotal && isHO(divs[i]) ? 0 : x), 0))];
+    return [kind, label, vals, round2(vals.reduce((a, x) => a + x, 0))];
   };
-  // The HO's own figures up to Net Profit before allocation (its real profit,
-  // 26 Nov 2026: "profit of others is -2,06,20,466"); below, what it charges
-  // out to the divisions shows in its column as a minus, so every column and
-  // the Total stay true to the books.
-  const opsSum = (f) => ops.reduce((a, c) => a + f(c.division), 0);
-  const np0 = (d) => v[d].gp + v[d].ii - v[d].ie;
+  // Laid out as Jayesh's Conso sheet (28 Dec 2026, replacing the 26 Nov
+  // "HO shows its real profit" layout): the HO's indirect expenses are not
+  // shown in its own column — they are exactly what the HO rows, Management
+  // Salary and Legal Fees spread over the divisions — so the HO column is its
+  // Gross Profit + Indirect Incomes (less the ISD legal fees, see isdOf) and
+  // stays the same down to Net Profit. Every row's Total adds all columns.
+  const np0 = (d) => (isHO(d) ? v[d].gp + v[d].ii - v[d].isd : v[d].gp + v[d].ii - v[d].ie);
   const hoOps = (d) => alloc[d] + share(d, unallocSalary) + share(d, unallocExp);
-  const viaHO = (f) => (d) => (isHO(d) ? -opsSum(f) : f(d));
+  const viaHO = (f) => (d) => (isHO(d) ? 0 : f(d));
   const hoTotal = viaHO(hoOps);
   const allocL = viaHO((d) => alloc[d]);
   const usL = viaHO((d) => share(d, unallocSalary));
@@ -979,18 +996,18 @@ function consoOf(cols, inputs, days) {
     row('Revenue', (d) => v[d].rev, 'B'),
     row('Gross Profit', (d) => v[d].gp, 'B'),
     ['pct', 'Gross Profit %', divs.map((d) => pct(v[d].gp, v[d].rev)), pct(sumOf(Object.fromEntries(divs.map((d) => [d, v[d].gp]))), sumOf(Object.fromEntries(divs.map((d) => [d, v[d].rev]))))],
-    row('Indirect Incomes', (d) => v[d].ii),
-    row('Indirect Expenses', (d) => v[d].ie),
+    row('Indirect Incomes', (d) => (isHO(d) ? v[d].ii - v[d].isd : v[d].ii)),
+    row('Indirect Expenses', (d) => (isHO(d) ? 0 : v[d].ie)),
     row('Net Profit before allocation', np0, 'G'),
     ['pct', 'Net Profit %', divs.map((d) => pct(np0(d), v[d].rev)), null],
-    row('Indirect Expenses (HO)', hoTotal, 'B', true),
-    row('Allocated Salary', allocL, 'l', true),
-    row('Unallocated Salary', usL, 'l', true),
-    row('Unallocated Expenses', ueL, 'l', true),
+    row('Indirect Expenses (HO)', hoTotal, 'B'),
+    row('Allocated Salary', allocL, 'l'),
+    row('Unallocated Salary', usL, 'l'),
+    row('Unallocated Expenses', ueL, 'l'),
     row('Net Profit before Remuneration', np1, 'G'),
-    row('Management Salary', mgL, '', true),
+    row('Management Salary', mgL, ''),
     row('Net Profit before extraordinary item', np2, 'G'),
-    row('Legal Fees', lgL, '', true),
+    row('Legal Fees', lgL, ''),
     row('Net Profit', np3, 'G'),
   ];
   const revTotal = pl[0][3];
