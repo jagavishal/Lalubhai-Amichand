@@ -502,7 +502,8 @@ function mountRetailSales(app, ctx) {
     if (!ISO_RE.test(day)) bad('Choose the date the money came');
     const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     if (day > istToday) bad('That date is in the future');
-    await refuseIfTally(branch, day);
+    const t = await q(`SELECT source FROM retail_daily WHERE branch = $1 AND day = $2`, [branch, day]);
+    if (t.length && t[0].source === 'tally') bad(`${branch} ${day} comes from Tally — the party's payment is picked up from Tally's receipt by itself; if it is missing, book the receipt in Tally against the party`);
     const party = String(b.party || '').trim().slice(0, 255) || bad('Write the party name');
     const amount = num(b.amount);
     if (!(amount > 0)) bad('Write the amount received');

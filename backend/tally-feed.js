@@ -139,9 +139,14 @@ function dayFigures(vouchers, knownParties) {
     }
     const cardCr = sum('card', 'cr'), upiCr = sum('upi', 'cr'), bankDr = sum('bank', 'dr');
     if ((cardCr || upiCr) && bankDr) {                                     // card / UPI money reaching the bank (net of charges)
+      // One receipt can also carry a credit party's payment (Satellite 5 Nov 2026: card 22,781 +
+      // Kovax 5,800 in one Hdfc Receipt) — that part is the party's, not card money.
+      let partyCr = 0;
+      for (const g of v.legs) if (g.cr && parties.has(g.ledger)) { credit(x, g.ledger, 'received', g.cr); partyCr = r2(partyCr + g.cr); }
+      const net = Math.max(0, r2(bankDr - partyCr));
       const share = cardCr / (cardCr + upiCr);
-      x.f.card_received = r2(x.f.card_received + bankDr * share);
-      x.f.upi_received = r2(x.f.upi_received + bankDr * (1 - share));
+      x.f.card_received = r2(x.f.card_received + net * share);
+      x.f.upi_received = r2(x.f.upi_received + net * (1 - share));
       continue;
     }
     const cashDr = sum('cash', 'dr'), cashCr = sum('cash', 'cr');
