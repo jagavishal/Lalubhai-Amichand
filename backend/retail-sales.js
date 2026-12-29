@@ -75,10 +75,10 @@ const FIELDS = ['tally_sales', 'card_sales', 'card_received', 'upi_sales', 'upi_
 const TALLY_SHEET = '1RFFJtgQ6h_tpfRFQWBuI37F71ifV6gYzyVcnZ46Ubn4';   // per-branch tabs, a row per day
 const DAILY_SHEET = '1K1V50dab-YYtkDB5Vs9CgmqWAL70FQOhicjldzNhKl4';   // Satellite, a month per tab
 const OPENING_KEY = 'retail_sales_opening';
-// Credit lines that count. On a day Tally has filled, the receipts come from Tally, so an older
-// "Settled" line (typed on the Credit Sale tab or imported) would count the same money twice —
-// it is kept in the table but left out (Tally backfill to 1 April, 28 Dec 2026).
-const CREDIT_COUNTED = `NOT (COALESCE(c.note, '') LIKE 'Settled%' AND EXISTS (SELECT 1 FROM retail_daily d WHERE d.branch = c.branch AND d.day = c.day AND d.source = 'tally'))`;
+// Credit lines that count. A branch fed by Tally takes a party's payments from Tally's receipts,
+// so a "Settled" line (typed on the Credit Sale tab or imported) would count the same money twice
+// (Shrishti 88,000, 29 Dec 2026) — for such a branch those lines are kept in the table but left out.
+const CREDIT_COUNTED = `NOT (COALESCE(c.note, '') LIKE 'Settled%' AND EXISTS (SELECT 1 FROM retail_daily d WHERE d.branch = c.branch AND d.source = 'tally'))`;
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -417,7 +417,8 @@ function mountRetailSales(app, ctx) {
     }
     const list = [...parties.values()].map((p) => ({ ...p, balance: round2(p.sale - p.received) })).sort((a, b) => b.balance - a.balance);
     const openingCredit = opening ? num(opening.credit) : 0;
-    return { branch, openingCredit, parties: list, outstanding: round2(openingCredit + list.reduce((a, p) => a + p.balance, 0)) };
+    const tallyFed = (await q(`SELECT 1 AS x FROM retail_daily WHERE branch = $1 AND source = 'tally' LIMIT 1`, [branch])).length > 0;
+    return { branch, tallyFed, openingCredit, parties: list, outstanding: round2(openingCredit + list.reduce((a, p) => a + p.balance, 0)) };
   }));
 
   app.post('/api/retail-sales/opening', requireAuth, route('admin', async (req) => {
@@ -502,8 +503,8 @@ function mountRetailSales(app, ctx) {
     if (!ISO_RE.test(day)) bad('Choose the date the money came');
     const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     if (day > istToday) bad('That date is in the future');
-    const t = await q(`SELECT source FROM retail_daily WHERE branch = $1 AND day = $2`, [branch, day]);
-    if (t.length && t[0].source === 'tally') bad(`${branch} ${day} comes from Tally — the party's payment is picked up from Tally's receipt by itself; if it is missing, book the receipt in Tally against the party`);
+    const t = await q(`SELECT 1 AS x FROM retail_daily WHERE branch = $1 AND source = 'tally' LIMIT 1`, [branch]);
+    if (t.length) bad(`${branch} comes from Tally — a party's payment is picked up from Tally's receipt by itself; if it is missing, book the receipt in Tally against the party`);
     const party = String(b.party || '').trim().slice(0, 255) || bad('Write the party name');
     const amount = num(b.amount);
     if (!(amount > 0)) bad('Write the amount received');

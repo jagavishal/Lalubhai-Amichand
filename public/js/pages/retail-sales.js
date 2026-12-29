@@ -362,11 +362,12 @@ window.Pages['retail-sales'] = (() => {
       { label: 'Parties with balance', value: c.parties.filter((p) => Math.abs(p.balance) > 0.5).length },
       ...(c.openingCredit ? [{ label: 'Opening credit balance', value: money(c.openingCredit) }] : []),
     ])}
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;"><button class="btn-primary btn-sm" id="rs-settle-any">+ Record money received</button></div>
+    ${c.tallyFed ? `<div style="font-size:12.5px;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:8px 12px;margin-bottom:10px;">${esc(_branch)} comes from Tally — a party's payment comes from Tally's receipt by itself. To clear a balance, book the receipt in Tally against the party; it shows here within 15 minutes.</div>`
+      : '<div style="display:flex;justify-content:flex-end;margin-bottom:10px;"><button class="btn-primary btn-sm" id="rs-settle-any">+ Record money received</button></div>'}
     ${H.table(['Party', { label: 'Credit Sales', align: 'right' }, { label: 'Received', align: 'right' }, { label: 'Balance', align: 'right' }, 'First', 'Last', { label: '', m: 'actions' }],
       c.parties.map((p, i) => [`<b>${esc(p.party)}</b><div style="font-size:11px;color:#94a3b8;">${p.lines.length} entr${p.lines.length === 1 ? 'y' : 'ies'}</div>`,
         n0(p.sale), n0(p.received), `<b style="color:${p.balance > 0.5 ? '#d97706' : '#16a34a'};">${n0(p.balance)}</b>`, H.fmtDate(p.first), H.fmtDate(p.last),
-        p.balance > 0.5 ? `<button class="btn-secondary btn-sm" data-settle="${i}">Settle</button>` : '<span style="font-size:11.5px;color:#16a34a;">Settled</span>']),
+        p.balance > 0.5 ? (c.tallyFed ? '' : `<button class="btn-secondary btn-sm" data-settle="${i}">Settle</button>`) : '<span style="font-size:11.5px;color:#16a34a;">Settled</span>']),
       { empty: 'No credit sales yet', cards: true, page: { key: 'rs-credit', sig: [_branch], onPage: render } })}
     <div style="font-size:11.5px;color:#94a3b8;margin-top:6px;">Parties are grouped by the name exactly as typed — type the same name each time so a party's sales and payments meet. <b>Settle</b> records the money that came back on the day it came; the register shows it on that day.</div>`;
   }
