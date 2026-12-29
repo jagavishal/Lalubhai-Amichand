@@ -65,11 +65,14 @@ const RS_SCHEMA = [
      source VARCHAR(8) NOT NULL DEFAULT 'erp'
    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE INDEX idx_retail_credit_day ON retail_credit (branch, day)`,
+  // Goods sent to / received from the other shop (Tally "Branch Transfer" ledgers, 29 Dec 2026).
+  `ALTER TABLE retail_daily ADD COLUMN IF NOT EXISTS branch_out DECIMAL(15,2) NOT NULL DEFAULT 0`,
+  `ALTER TABLE retail_daily ADD COLUMN IF NOT EXISTS branch_in DECIMAL(15,2) NOT NULL DEFAULT 0`,
 ];
 
 // The fields a shop types for a day (all ₹).
 const FIELDS = ['tally_sales', 'card_sales', 'card_received', 'upi_sales', 'upi_received', 'cash_sales', 'cash_received',
-  'sales_return', 'cash_expense', 'cash_deposit', 'purchases', 'purchase_return'];
+  'sales_return', 'cash_expense', 'cash_deposit', 'purchases', 'purchase_return', 'branch_out', 'branch_in'];
 
 // The two Google Sheets this replaces (for the one-time import).
 const TALLY_SHEET = '1RFFJtgQ6h_tpfRFQWBuI37F71ifV6gYzyVcnZ46Ubn4';   // per-branch tabs, a row per day
@@ -130,7 +133,7 @@ function computeDays(rows, credit, opening) {
     if (fyStart(d) !== fy) { fy = fyStart(d); fySales = 0; fyPur = 0; }
     if (d.slice(0, 7) !== ym) { ym = d.slice(0, 7); mtdSales = 0; mtdPur = 0; }
     const totalSales = round2(f.cash_sales + f.card_sales + f.upi_sales + creditSales - f.sales_return);
-    const netPur = round2(f.purchases - f.purchase_return);
+    const netPur = round2(f.purchases + f.branch_in - f.purchase_return);   // goods in: suppliers + the other shop
     mtdSales = round2(mtdSales + totalSales); fySales = round2(fySales + totalSales);
     mtdPur = round2(mtdPur + netPur); fyPur = round2(fyPur + netPur);
     const cashOpen = cash;

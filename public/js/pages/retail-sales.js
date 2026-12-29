@@ -307,13 +307,14 @@ window.Pages['retail-sales'] = (() => {
     // One sales column (Shravan, 20 Nov 2026): the Tally amount, called
     // Total Sales — the extra computed "Total" column is gone.
     // + the running total from 1 April (Saloni ma'am via Jayesh sir, 28 Dec 2026: "April se abhi tak ka sale").
-    { g: 'Sales', cols: [['tally_sales', 'Total Sales'], ['fy_sales', 'Cumulative (from 1 Apr)']] },
+    { g: 'Sales', cols: [['tally_sales', 'Total Sales'], ['fy_sales', 'Cumulative (from 1 Apr)'], ['branch_out', 'Branch Transfer (sent)']] },
     { g: 'Credit Card', cols: [['card_sales', 'Sales'], ['card_received', 'Recd in Bank'], ['card_charge', 'Bal / Charge']] },
     { g: 'Paytm / UPI', cols: [['upi_sales', 'Sales'], ['upi_received', 'Recd in Bank'], ['upi_charge', 'Bal / Charge']] },
     { g: 'Cash', cols: [['cash_sales', 'Sales'], ['cash_received', 'Cash Recd'], ['sales_return', 'Return'], ['cash_expense', 'Expense'], ['cash_deposit', 'Deposited'], ['cash_close', 'Balance (Physical)']] },
     { g: 'Credit Sales', cols: [['party', 'Party'], ['credit_sales', 'Sales'], ['credit_received', 'Received'], ['credit_close', 'Balance']] },
     // Saloni ma'am, 28 Dec 2026: the day's purchases from Tally (bill total) at the end.
-    { g: 'Purchases', cols: [['purchases', 'Purchases'], ['purchase_return', 'Return'], ['fy_purchases', 'Cumulative (from 1 Apr)']] },
+    // + goods from the other shop (Tally Branch Transfer, 29 Dec 2026); the cumulative counts both.
+    { g: 'Purchases', cols: [['purchases', 'Purchases'], ['branch_in', 'Branch Transfer (recd)'], ['purchase_return', 'Return'], ['fy_purchases', 'Cumulative (from 1 Apr)']] },
   ];
   function registerTab() {
     const m = MONTH;

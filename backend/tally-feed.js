@@ -101,7 +101,7 @@ function toVouchers(lines) {
 function dayFigures(vouchers, knownParties) {
   const days = new Map();
   const D = (d) => {
-    if (!days.has(d)) days.set(d, { f: { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0, purchases: 0, purchase_return: 0 }, credit: new Map(), vouchers: 0 });
+    if (!days.has(d)) days.set(d, { f: { tally_sales: 0, card_sales: 0, card_received: 0, upi_sales: 0, upi_received: 0, cash_sales: 0, cash_received: 0, sales_return: 0, cash_expense: 0, cash_deposit: 0, purchases: 0, purchase_return: 0, branch_out: 0, branch_in: 0 }, credit: new Map(), vouchers: 0 });
     return days.get(d);
   };
   const credit = (x, party, k, amt) => { const c = x.credit.get(party) || { sale: 0, received: 0 }; c[k] = r2(c[k] + amt); x.credit.set(party, c); };
@@ -111,6 +111,18 @@ function dayFigures(vouchers, knownParties) {
   for (const v of vouchers) {
     const x = D(v.day); x.vouchers++;
     const sum = (role, side) => r2(v.legs.filter((g) => g.role === role).reduce((a, g) => a + g[side], 0));
+    // Goods moved between the shops (29 Dec 2026): Satellite books a "Sale" to Bopal on
+    // "Branch Transfer - Sales", Bopal a "Purchase" on "Branch Transfer- Purchase". Own columns —
+    // not a customer sale, not a supplier purchase.
+    const isTransfer = (g) => /branch\s*transfer/i.test(g.ledger);
+    const nonRound = (side) => r2(v.legs.filter((g) => g.role !== 'round').reduce((a, g) => a + g[side], 0));
+    if (v.legs.some((g) => g.cr && isTransfer(g)) && !v.legs.some((g) => g.cr && isSalesLedger(g.ledger))) {
+      x.f.branch_out = r2(x.f.branch_out + nonRound('dr'));
+      if (!v.legs.some((g) => g.role === 'cash' || g.role === 'bank')) continue;
+    } else if (v.legs.some((g) => g.dr && isTransfer(g))) {
+      x.f.branch_in = r2(x.f.branch_in + nonRound('cr'));
+      if (!v.legs.some((g) => g.role === 'cash' || g.role === 'bank')) continue;
+    }
     if (v.legs.some((g) => g.cr && isSalesLedger(g.ledger))) {             // a sale
       x.f.tally_sales = r2(x.f.tally_sales + v.legs.filter((g) => g.role !== 'round').reduce((a, g) => a + g.cr, 0));
       x.f.cash_sales = r2(x.f.cash_sales + sum('cash', 'dr'));
