@@ -1729,7 +1729,9 @@ async function leaveMailContext(leaveId) {
   try {
     const lv = (await q('SELECT id, employee_id, user_id, user_name, from_date FROM leaves WHERE id = $1', [leaveId]))[0];
     if (!lv) return {};
-    const year = Number(toDateStr(lv.from_date).slice(0, 4)) || new Date().getFullYear();
+    // The leave year runs April to March; 2026 means April 2026 to March 2027.
+    const from = toDateStr(lv.from_date);
+    const year = Number(from.slice(0, 4)) - (Number(from.slice(5, 7)) < 4 ? 1 : 0);
     let balance = '';
     if (lv.employee_id) {
       const rows = await q('SELECT type_code, opening, accrued, used FROM hr_leave_balances WHERE employee_id = $1 AND year = $2 ORDER BY type_code', [lv.employee_id, year]);
@@ -1738,7 +1740,7 @@ async function leaveMailContext(leaveId) {
       const pend = new Map((await q(
         `SELECT leave_type, SUM(total_days) AS d FROM leaves
           WHERE employee_id = $1 AND id <> $2 AND LOWER(status) = 'pending' AND from_date >= $3 AND from_date <= $4
-          GROUP BY leave_type`, [lv.employee_id, leaveId, `${year}-01-01`, `${year}-12-31`])).map((r) => [r.leave_type, Number(r.d || 0)]));
+          GROUP BY leave_type`, [lv.employee_id, leaveId, `${year}-04-01`, `${year + 1}-03-31`])).map((r) => [r.leave_type, Number(r.d || 0)]));
       const r2 = (n) => Math.round(n * 100) / 100;
       balance = rows
         .filter((r) => Number(r.opening || 0) + Number(r.accrued || 0) || Number(r.used || 0))
@@ -1759,7 +1761,7 @@ async function leaveMailContext(leaveId) {
       const f = toDateStr(last.from_date), t = toDateStr(last.to_date);
       lastLeave = `${last.leave_type || 'Leave'} — ${f}${t && t !== f ? ' to ' + t : ''} (${Number(last.total_days || 0)} day(s), ${last.status})`;
     }
-    return { balance: balance ? `${balance} — ${year}, before this request` : '', lastLeave };
+    return { balance: balance ? `${balance} — ${year}-${String((year + 1) % 100).padStart(2, '0')}, before this request` : '', lastLeave };
   } catch (e) {
     console.error('[email] leave mail context failed:', e.message);
     return {};

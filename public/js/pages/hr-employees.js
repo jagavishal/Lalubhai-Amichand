@@ -437,7 +437,7 @@ window.Pages['hr-employees'] = (() => {
       ]);
       return `
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--color-primary);margin-bottom:8px;">
-          Balances for ${p.year}</div>
+          Balances for ${p.year}-${String((p.year + 1) % 100).padStart(2, '0')}</div>
         ${H.table(['Leave Type', { label: 'Opening', align: 'right' }, { label: 'Entitled', align: 'right' },
           { label: 'Used', align: 'right' }, { label: 'Balance', align: 'right' }], rows)}
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--color-primary);margin:18px 0 8px;">

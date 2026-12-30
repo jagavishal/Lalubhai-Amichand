@@ -346,7 +346,7 @@ window.Pages.profile = {
              page did not fit on a screen. -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-5">
           <div>
-            ${heading(`Leave Balance — ${hr.year}`)}
+            ${heading(`Leave Balance — ${hr.year}-${String((hr.year + 1) % 100).padStart(2, '0')}`)}
             <div class="grid grid-cols-5 gap-1.5">${balanceCards}</div>
           </div>
           <div>

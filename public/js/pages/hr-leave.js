@@ -16,7 +16,17 @@ window.Pages['hr-leave'] = (() => {
 
   const now = new Date();
   let _tab = 'requests';
-  let _year = now.getFullYear();
+  /* The leave year is April to March, named by the year it starts in: 2026 is
+     April 2026 to March 2027. The holiday calendar stays January-December. */
+  const leaveYearOf = (iso) => {
+    const [y, m] = String(iso || '').split('-').map(Number);
+    return y && m ? y - (m < 4 ? 1 : 0) : leaveYearOf(H.todayISO());
+  };
+  const thisLeaveYear = () => leaveYearOf(H.todayISO());
+  const yearLabel = (y) => `${y}-${String((Number(y) + 1) % 100).padStart(2, '0')}`;
+  const leaveYears = () => H.yearList().filter((y) => y <= thisLeaveYear() + 1).map((y) => ({ value: y, label: yearLabel(y) }));
+  let _year = thisLeaveYear();
+  let _holYear = now.getFullYear();
   let _statusFilter = 'All';
   // Narrowing within the loaded year, done here rather than on the server:
   // type, a date window (any overlap counts) and, for HR, a name search.
@@ -32,7 +42,7 @@ window.Pages['hr-leave'] = (() => {
   function focusLeaves() {
     const f = _focus;
     return [..._leaves, ...f.extra].filter((l) => l.employee_id === f.id && (l.leave_type || 'CL') === f.code
-      && String(l.from_date || '').slice(0, 4) === String(f.year))
+      && String(leaveYearOf(l.from_date)) === String(f.year))
       .sort((a, b) => String(b.from_date).localeCompare(String(a.from_date)));
   }
   function filteredLeaves(anyStatus) {
@@ -64,12 +74,12 @@ window.Pages['hr-leave'] = (() => {
     if (!_masters.employees.length) _masters = await H.api('/api/hr/masters');
     _types = _masters.leaveTypes || [];
   }
-  /* The current year also brings next year's leave along: a January leave
-     approved in December was missing from the list until the year was changed
+  /* The current year also brings next year's leave along: an April leave
+     approved in March would be missing from the list until the year was changed
      by hand. Balances come for the same years, one set per year. */
   let _balByYear = {};
   const loadRequests = async () => {
-    const years = _year === new Date().getFullYear() ? [_year + 1, _year] : [_year];
+    const years = _year === thisLeaveYear() ? [_year + 1, _year] : [_year];
     const [lists, bals] = await Promise.all([
       Promise.all(years.map((y) => H.api(`/api/hr/leaves?year=${y}`))),
       // The list must still open if the balances cannot be read.
@@ -87,7 +97,7 @@ window.Pages['hr-leave'] = (() => {
   // their unscoped read returns ("admin ka my leave cards nahi dikh rahe").
   let _myBalances = null;
   const loadMyBalances = async () => { _myBalances = await H.api(`/api/hr/leave-balances?year=${_year}&employeeId=me`); };
-  const loadHolidays = async () => { _holidays = await H.api(`/api/hr/holidays?year=${_year}`) || []; };
+  const loadHolidays = async () => { _holidays = await H.api(`/api/hr/holidays?year=${_holYear}`) || []; };
 
   /* ── Shell ────────────────────────────────────────────────────────── */
 
@@ -177,7 +187,7 @@ window.Pages['hr-leave'] = (() => {
     return `<div id="hrl-focus-bar" style="background:var(--color-primary-light);border:1px solid #bfdbfe;border-radius:12px;padding:12px 15px;margin-bottom:12px;
          display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
       <div style="min-width:0;">
-        <div style="font-size:14px;font-weight:700;color:#0f172a;">${H.esc(f.code)}${t.name ? ' — ' + H.esc(t.name) : ''} · ${H.esc(f.name)} · ${H.esc(f.year)}</div>
+        <div style="font-size:14px;font-weight:700;color:#0f172a;">${H.esc(f.code)}${t.name ? ' — ' + H.esc(t.name) : ''} · ${H.esc(f.name)} · ${yearLabel(f.year)}</div>
         <div style="font-size:12.5px;color:#334155;margin-top:3px;">${figures}</div>
         ${entitled && undated > 0 ? `<div style="font-size:11.5px;color:#92400e;margin-top:3px;">
           ${undated} used day(s) were entered as a total (old office leave sheet or HR adjustment), so there are no dates for them.</div>` : ''}
@@ -217,7 +227,7 @@ window.Pages['hr-leave'] = (() => {
         @media (max-width:640px) { .hrl-balance-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
       </style>
       <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;
-           color:var(--color-primary);margin-bottom:9px;">My Leave Balance — ${_myBalances.year}</div>
+           color:var(--color-primary);margin-bottom:9px;">My Leave Balance — ${yearLabel(_myBalances.year)}</div>
       <div class="hrl-balance-grid">
         ${types.map((t) => {
           const c = row.cells[t.code] || { opening: 0, accrued: 0, used: 0, balance: 0 };
@@ -257,11 +267,11 @@ window.Pages['hr-leave'] = (() => {
     // A type with no quota (EL) has nothing to run down — say what was taken.
     const text = quota ? `${left} ${H.esc(code)} left` : `${H.num(l.balance_used)} ${H.esc(code)} taken`;
     const colour = quota && left <= 0 ? '#b91c1c' : '#0f172a';
-    const year = String(l.from_date || '').slice(0, 4);
+    const year = leaveYearOf(l.from_date);
     // Only somebody whose balances this login can read opens their dates.
     if (!_balByYear[year]?.[l.employee_id]) return `<span style="font-weight:600;color:${colour};white-space:nowrap;">${text}</span>`;
     return `<button type="button" class="hrl-focus" data-id="${H.esc(l.employee_id)}" data-name="${H.esc(l.employee_name || l.user_name || '')}" data-code="${H.esc(code)}" data-year="${H.esc(year)}"
-        title="See every ${H.esc(code)} taken in ${H.esc(year)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit;font-weight:600;color:${colour};white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;">${text}</button>`;
+        title="See every ${H.esc(code)} taken in ${yearLabel(year)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit;font-weight:600;color:${colour};white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;">${text}</button>`;
   }
 
   function periodText(l) {
@@ -326,8 +336,7 @@ window.Pages['hr-leave'] = (() => {
     if (admin) cols.push({ label: 'Action', nowrap: true, m: 'actions' });
     const shownCols = admin ? cols : cols.slice(1);
     const shownRows = rows.map((r) => (admin ? r : r.slice(1, 5)));
-    const thisYear = new Date().getFullYear();
-    const years = H.yearList().map((y) => ({ value: y, label: y === thisYear ? `${y} + upcoming` : String(y) }));
+    const years = leaveYears().map((y) => (y.value === thisLeaveYear() ? { ...y, label: `${y.label} + upcoming` } : y));
     const extra = [_typeFilter !== 'All', _fromFilter, _toFilter].filter(Boolean).length;
 
     return `
@@ -387,13 +396,12 @@ window.Pages['hr-leave'] = (() => {
     return `
       <div class="hrl-filt hrl-filt-bal" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
            display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:11px;align-items:end;">
-        ${H.select('hrl-b-year', 'Year', _year, H.yearList())}
-        <div><button id="hrl-carry" class="btn-secondary btn-sm" style="width:100%;">Carry Forward from ${_year - 1}</button></div>
-        <div><button id="hrl-loadsheet" class="btn-secondary btn-sm" style="width:100%;">Load 2026 from Leave Sheet</button></div>
+        ${H.select('hrl-b-year', 'Year', _year, leaveYears())}
+        <div><button id="hrl-loadsheet" class="btn-secondary btn-sm" style="width:100%;">Load 2026-27 from Leave Sheet</button></div>
         <div><button id="hrl-bal-export" class="btn-secondary btn-sm" style="width:100%;">Export CSV</button></div>
       </div>
       <div style="font-size:12px;color:#94a3b8;margin-bottom:11px;">
-        Entitled is the year's quota plus anything carried forward. Balance moves only when a request is approved.
+        The leave year runs April to March. Unused leave lapses on 31 March and every type starts again at its yearly quota. Balance moves only when a request is approved.
       </div>
       ${H.table(cols, rows, { empty: 'No active employees', maxHeight: '62vh', sticky: true })}`;
   }
@@ -412,7 +420,7 @@ window.Pages['hr-leave'] = (() => {
       if (!list.length) return '';
       return `<div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;">
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--color-primary);margin-bottom:9px;">
-          ${H.esc(name)} ${_year}</div>
+          ${H.esc(name)} ${_holYear}</div>
         ${list.map((h) => {
           const past = h.date < today;
           return `<div style="display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px dotted #e2e8f0;opacity:${past ? '.55' : '1'};">
@@ -433,12 +441,12 @@ window.Pages['hr-leave'] = (() => {
     return `
       <div class="hrl-filt" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
            display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:11px;align-items:end;">
-        ${H.select('hrl-h-year', 'Year', _year, H.yearList())}
+        ${H.select('hrl-h-year', 'Year', _holYear, H.yearList())}
         ${admin ? '<div><button id="hrl-hol-add" class="btn-primary btn-sm" style="width:100%;">+ Add Holiday</button></div>' : ''}
       </div>
       ${cards
         ? `<div class="hrl-hol-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:13px;">${cards}</div>`
-        : H.empty(`No holidays listed for ${_year}`, 'Add the year’s calendar so leave counting and the muster roll know which days are off.')}`;
+        : H.empty(`No holidays listed for ${_holYear}`, 'Add the year’s calendar so leave counting and the muster roll know which days are off.')}`;
   }
 
   /* ── Leave types ──────────────────────────────────────────────────── */
@@ -449,12 +457,11 @@ window.Pages['hr-leave'] = (() => {
       H.esc(t.name),
       H.num(t.annual_quota),
       H.num(t.paid) ? H.pill('Paid', 'success') : H.pill('Unpaid', 'danger'),
-      H.num(t.carry_forward) ? `Yes, up to ${H.num(t.max_carry) || '∞'}` : 'Lapses',
       `<button class="btn-ghost btn-xs hrl-type-edit" data-code="${H.esc(t.code)}">Edit</button>`,
     ]);
     return `
       <div class="hrl-type-bar" style="margin-bottom:13px;"><button id="hrl-type-add" class="btn-primary btn-sm">+ Add Leave Type</button></div>
-      ${H.table([{ label: 'Code', m: 'title' }, 'Name', { label: 'Annual Quota', align: 'right' }, 'Pay', 'Carry Forward',
+      ${H.table([{ label: 'Code', m: 'title' }, 'Name', { label: 'Annual Quota', align: 'right' }, 'Pay',
         { label: '', nowrap: true, m: 'actions' }], rows, { cards: true })}
       <div style="font-size:12px;color:#94a3b8;margin-top:11px;line-height:1.55;">
         An unpaid type is what payroll treats as loss of pay — LWP exists for exactly that. Changing a quota
@@ -497,17 +504,15 @@ window.Pages['hr-leave'] = (() => {
     on('hrl-f-year', 'change', (e) => {
       _year = Number(e.target.value);
       _balances = null;
-      _holidays = [];
       reload(async () => {
         await loadRequests();
         await loadMyBalances();
       });
     });
     on('hrl-b-year', 'change', (e) => { _year = Number(e.target.value); reload(loadBalances); });
-    on('hrl-h-year', 'change', (e) => { _year = Number(e.target.value); reload(loadHolidays); });
+    on('hrl-h-year', 'change', (e) => { _holYear = Number(e.target.value); reload(loadHolidays); });
     on('hrl-export', 'click', exportRequests);
     on('hrl-bal-export', 'click', exportBalances);
-    on('hrl-carry', 'click', carryForward);
     on('hrl-loadsheet', 'click', loadFromSheet);
     on('hrl-hol-add', 'click', openHoliday);
     on('hrl-type-add', 'click', () => openType(null));
@@ -671,10 +676,10 @@ window.Pages['hr-leave'] = (() => {
           if (!balBox) return;
           // The leave comes out of the year it starts in, so that year's
           // balance is the one to show — not always the current year's.
-          const year = Number(String(from.value).slice(0, 4)) || new Date().getFullYear();
+          const year = leaveYearOf(from.value);
           const row = await balancesFor(admin ? (empSel && empSel.value) : null, year);
           // A slower answer for a year picked earlier must not overwrite this one.
-          if (year !== (Number(String(from.value).slice(0, 4)) || new Date().getFullYear())) return;
+          if (year !== leaveYearOf(from.value)) return;
           if (!row) { balBox.innerHTML = ''; return; }
           const code = type ? type.value : '';
           const days = requestedDays();
@@ -709,12 +714,12 @@ window.Pages['hr-leave'] = (() => {
                     Only ${left} ${H.esc(code)} left — ${H.num(days - left)} of these ${days} day(s) will be loss of pay.
                     You can still apply.</div>`
                 : `<div style="font-size:11.5px;color:#64748b;margin-top:7px;">
-                    ${left} ${H.esc(code)} available for ${year} — ${remaining} would remain after this request.</div>`;
+                    ${left} ${H.esc(code)} available for ${yearLabel(year)} — ${remaining} would remain after this request.</div>`;
             }
           }
           balBox.innerHTML = `
             <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
-                 color:#94a3b8;margin-bottom:6px;">Leave Balance ${year} ${row.name ? '\u00b7 ' + H.esc(row.name) : ''}</div>
+                 color:#94a3b8;margin-bottom:6px;">Leave Balance ${yearLabel(year)} ${row.name ? '\u00b7 ' + H.esc(row.name) : ''}</div>
             <div style="display:flex;gap:7px;flex-wrap:wrap;">${chips}</div>${after}`;
         }
 
@@ -820,7 +825,7 @@ window.Pages['hr-leave'] = (() => {
     const c = row?.cells[code] || { opening: 0, accrued: 0, used: 0, balance: 0 };
     const typeName = ((_balances.types || []).find((t) => t.code === code) || {}).name || code;
     H.openModal({
-      id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${_year}`,
+      id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${yearLabel(_year)}`,
       width: 600, hideConfirm: true, cancelText: 'Close', bodyHTML: H.spinner(),
     });
     let list = [];
@@ -829,7 +834,7 @@ window.Pages['hr-leave'] = (() => {
         .filter((l) => (l.leave_type || 'CL') === code);
     } catch (e) {
       H.openModal({
-        id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${_year}`, width: 600, hideConfirm: true, cancelText: 'Close',
+        id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${yearLabel(_year)}`, width: 600, hideConfirm: true, cancelText: 'Close',
         bodyHTML: `<div style="color:#b91c1c;">${H.esc(e.message || 'Could not load the leave history')}</div>`,
       });
       return;
@@ -855,12 +860,12 @@ window.Pages['hr-leave'] = (() => {
         <thead><tr style="text-align:left;font-size:10.5px;color:#64748b;text-transform:uppercase;letter-spacing:.06em;">
           <th style="padding:6px 8px;">Dates</th><th style="padding:6px 8px;text-align:right;">Days</th><th style="padding:6px 8px;">Reason</th><th style="padding:6px 8px;">Approved by</th>
         </tr></thead><tbody>${rowsHtml}</tbody></table></div>`
-        : `<div style="color:#94a3b8;font-size:12.5px;padding:6px 0;">No approved ${H.esc(code)} in the ERP for ${_year}.</div>`}
+        : `<div style="color:#94a3b8;font-size:12.5px;padding:6px 0;">No approved ${H.esc(code)} in the ERP for ${yearLabel(_year)}.</div>`}
       ${undated > 0 ? `<div style="margin-top:12px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;">
         ${H.num(undated)} day(s) of the Used figure were taken before the ERP — they came as a total from the office leave sheet, without dates.</div>` : ''}
       ${undated < 0 ? `<div style="margin-top:12px;font-size:12px;color:#92400e;">The listed days add up to more than Used (${H.num(c.used)}) — the balance was adjusted by hand after these were approved.</div>` : ''}`;
     H.openModal({
-      id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${_year}`,
+      id: 'hrlh', title: `${code} taken — ${name}`, subtitle: `${employeeId} · ${yearLabel(_year)}`,
       width: 600, hideConfirm: true, cancelText: 'Close', bodyHTML: body,
     });
   }
@@ -872,13 +877,13 @@ window.Pages['hr-leave'] = (() => {
         const c = row?.cells[t.code] || { opening: 0, accrued: 0, used: 0 };
         return `<div style="grid-column:1/-1;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;
              color:var(--color-primary);padding-top:8px;border-top:1px solid #f1f5f9;">${H.esc(t.code)} — ${H.esc(t.name)}</div>
-          ${H.field(`hrlb-${t.code}-opening`, 'Carried Forward', H.num(c.opening), { type: 'number', step: '0.5' })}
+          ${H.field(`hrlb-${t.code}-opening`, 'Extra Days', H.num(c.opening), { type: 'number', step: '0.5' })}
           ${H.field(`hrlb-${t.code}-accrued`, 'This Year', H.num(c.accrued), { type: 'number', step: '0.5' })}
           ${H.field(`hrlb-${t.code}-used`, 'Used', H.num(c.used), { type: 'number', step: '0.5' })}`;
       }).join(''), 3);
 
     H.openModal({
-      id: 'hrlb', title: 'Adjust Leave Balance', subtitle: `${name} · ${employeeId} · ${_year}`,
+      id: 'hrlb', title: 'Adjust Leave Balance', subtitle: `${name} · ${employeeId} · ${yearLabel(_year)}`,
       width: 560, bodyHTML: body, confirmText: 'Save Balances',
       onConfirm: async () => {
         await H.post('/api/hr/leave-balances', {
@@ -903,10 +908,10 @@ window.Pages['hr-leave'] = (() => {
      that load, for after HR fixes an employee name that did not match. */
   async function loadFromSheet() {
     const ok = await Utils.showConfirm(
-      'This sets 2026 CL, SL and PL for every employee named on the office leave sheet to the sheet\'s figures '
+      'This sets 2026-27 CL, SL and PL for every employee named on the office leave sheet to the sheet\'s figures '
       + '(entitlement and days taken), overwriting any adjustment made here since. Employees whose name on the '
       + 'sheet does not match the employee master are listed afterwards and left untouched.',
-      { title: 'Load 2026 from Leave Sheet', confirmText: 'Load' });
+      { title: 'Load 2026-27 from Leave Sheet', confirmText: 'Load' });
     if (!ok) return;
     try {
       const r = await H.post('/api/hr/leave-balances/load-sheet', {});
@@ -915,21 +920,6 @@ window.Pages['hr-leave'] = (() => {
       if (r.ambiguous?.length) lines.push(`\nMore than one record matched: ${r.ambiguous.join(', ')}`);
       await Utils.showConfirm(lines.join('\n'), { title: 'Leave Sheet Loaded', confirmText: 'Done', cancelText: 'Close' });
       _balances = null;
-      await loadBalances();
-      render();
-    } catch (e) { H.fail(e); }
-  }
-
-  async function carryForward() {
-    const ok = await Utils.showConfirm(
-      `This closes ${_year - 1} and opens ${_year}: whatever each employee had left of a carry-forward type is `
-      + `brought over as their opening balance (capped at that type's limit), and this year's quota is set fresh. `
-      + `Types that lapse are simply reset. Running it again recomputes the same thing.`,
-      { title: `Carry Forward ${_year - 1} → ${_year}`, confirmText: 'Carry Forward' });
-    if (!ok) return;
-    try {
-      const r = await H.post('/api/hr/leave-balances/carry-forward', { fromYear: _year - 1 });
-      H.toast(`Carried forward into ${r.toYear}`);
       await loadBalances();
       render();
     } catch (e) { H.fail(e); }
@@ -944,7 +934,7 @@ window.Pages['hr-leave'] = (() => {
       ${H.field('hrlh-notes', 'Note', '')}
     `);
     H.openModal({
-      id: 'hrlh', title: 'Add Holiday', subtitle: `Added to the ${_year} calendar`, width: 520, bodyHTML: body,
+      id: 'hrlh', title: 'Add Holiday', subtitle: `Added to the ${_holYear} calendar`, width: 520, bodyHTML: body,
       onConfirm: async () => {
         if (!H.val('hrlh-date') || !H.val('hrlh-name').trim()) {
           H.toast('Date and occasion are required', 'error');
@@ -970,8 +960,6 @@ window.Pages['hr-leave'] = (() => {
       ${H.field('hrlt-annual_quota', 'Annual Quota (days)', H.num(t?.annual_quota), { type: 'number', step: '0.5' })}
       ${H.select('hrlt-paid', 'Pay', H.num(t?.paid ?? 1) ? 'Paid' : 'Unpaid', ['Paid', 'Unpaid'],
         { hint: 'Unpaid types become loss of pay in payroll' })}
-      ${H.select('hrlt-carry_forward', 'Carry Forward', H.num(t?.carry_forward) ? 'Yes' : 'No', ['Yes', 'No'])}
-      ${H.field('hrlt-max_carry', 'Max Carried Days', H.num(t?.max_carry), { type: 'number', step: '0.5' })}
       ${H.field('hrlt-sort_order', 'Sort Order', H.num(t?.sort_order), { type: 'number' })}
     `);
     H.openModal({
@@ -983,8 +971,6 @@ window.Pages['hr-leave'] = (() => {
           code, name: H.val('hrlt-name') || code,
           annual_quota: H.num(H.val('hrlt-annual_quota')),
           paid: H.val('hrlt-paid') === 'Paid',
-          carry_forward: H.val('hrlt-carry_forward') === 'Yes',
-          max_carry: H.num(H.val('hrlt-max_carry')),
           sort_order: H.num(H.val('hrlt-sort_order')),
         });
         H.closeModal('hrlt');
@@ -997,7 +983,7 @@ window.Pages['hr-leave'] = (() => {
   }
 
   function exportRequests() {
-    H.downloadCsv(`Leave ${_tab === 'inactive' ? 'Inactive Employees' : 'Requests'} ${_year}.csv`,
+    H.downloadCsv(`Leave ${_tab === 'inactive' ? 'Inactive Employees' : 'Requests'} ${yearLabel(_year)}.csv`,
       ['Leave ID', 'Employee Code', 'Employee', 'Type', 'From', 'To', 'Days', 'Half Day', 'Reason', 'Status', 'Balance After'],
       filteredLeaves().map((l) => [l.id, l.employee_id || '', l.employee_name || l.user_name || '', l.leave_type || '',
         l.from_date || '', l.to_date || '', H.num(l.total_days), l.half_day || 'full',
@@ -1008,7 +994,7 @@ window.Pages['hr-leave'] = (() => {
   function exportBalances() {
     if (!_balances) return;
     const types = _balances.types || [];
-    H.downloadCsv(`Leave Balances ${_year}.csv`,
+    H.downloadCsv(`Leave Balances ${yearLabel(_year)}.csv`,
       ['Code', 'Employee', 'Department', ...types.flatMap((t) => [`${t.code} Entitled`, `${t.code} Used`, `${t.code} Left`])],
       (_balances.rows || []).map((r) => [r.id, r.name, r.department || '',
         ...types.flatMap((t) => {
@@ -1053,7 +1039,7 @@ window.Pages['hr-leave'] = (() => {
       if (_focus) { _focus = null; _statusFilter = 'All'; }
       const want = _pendingFocus;
       _pendingFocus = '';
-      if (want) _year = new Date().getFullYear();
+      if (want) _year = thisLeaveYear();
       _balances = null;
       _holidays = [];
       try {

@@ -703,7 +703,7 @@ function mountHrms(app, ctx) {
      actually uses. Quotas are the ones carried on every row of the sheet's
      EmployeeDetails tab (PL 23 / CL 5 / SL 7). ─────────────────────────── */
   const DEFAULT_LEAVE_TYPES = [
-    { code: 'PL',  name: 'Privilege Leave', annual_quota: 23, paid: 1, carry_forward: 1, max_carry: 30, sort_order: 1 },
+    { code: 'PL',  name: 'Privilege Leave', annual_quota: 23, paid: 1, carry_forward: 0, max_carry: 0, sort_order: 1 },
     { code: 'CL',  name: 'Casual Leave',    annual_quota: 5,  paid: 1, carry_forward: 0, max_carry: 0,  sort_order: 2 },
     { code: 'SL',  name: 'Sick Leave',      annual_quota: 7,  paid: 1, carry_forward: 0, max_carry: 0,  sort_order: 3 },
     { code: 'EL',  name: 'Emergency Leave', annual_quota: 0,  paid: 1, carry_forward: 0, max_carry: 0,  sort_order: 4 },
@@ -753,7 +753,9 @@ function mountHrms(app, ctx) {
     try {
       if (ctx.ensureSchema) await ctx.ensureSchema();
       await seedReferenceData();
-      if (!_leaveSeedChecked) { _leaveSeedChecked = true; await applyLeaveBalanceSeedOnce(); }
+      if (!_leaveSeedChecked) { _leaveSeedChecked = true; await applyLeaveBalanceSeedOnce();
+        await applyLeaveFinancialYearOnce().catch((e) => console.error('[hrms] leave year change failed:', e.message));
+      }
       if (!_orgUpdateChecked) {
         _orgUpdateChecked = true;
         await applyOrgUpdateOnce().catch((e) => console.error('[hrms] org update failed:', e.message));
@@ -895,6 +897,49 @@ function mountHrms(app, ctx) {
       [employeeId, year, code, accrued],
     ).catch(() => {});
     return { employee_id: employeeId, year, type_code: code, opening: 0, accrued, used: 0 };
+  }
+
+  /* The leave year is the financial year, April to March, and nothing is
+     carried forward (management, 30 Dec 2026). It is stored and passed around
+     as the year it starts in: 2026 is April 2026 to March 2027. */
+  const leaveYearOf = (iso) => {
+    const m = /^(\d{4})-(\d{2})/.exec(String(iso || ''));
+    return m ? Number(m[1]) - (Number(m[2]) < 4 ? 1 : 0) : leaveYearNow();
+  };
+  const leaveYearNow = () => leaveYearOf(istNow().slice(0, 10));
+  const leaveYearLabel = (y) => `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
+  const leaveYearFrom = (y) => `${y}-04-01`;
+  const leaveYearTo = (y) => `${y + 1}-03-31`;
+
+  /* One-off for that change: January-to-March leave approved while the year
+     was still counted from January was booked against the wrong year. Moves
+     those days back. The flag goes in first — running twice would move twice. */
+  const LEAVE_FY_FLAG = 'hr_leave_fy_20261230';
+  async function applyLeaveFinancialYearOnce() {
+    const done = await q(`SELECT "value" FROM app_config WHERE "key" = $1`, [LEAVE_FY_FLAG]);
+    if (done.length) return;
+    await setSetting(LEAVE_FY_FLAG, 'started');
+    const rows = await q(`SELECT id, employee_id, leave_type, from_date, total_days FROM leaves
+      WHERE LOWER(status) = 'approved' AND employee_id IS NOT NULL AND from_date >= $1`, ['2027-01-01']);
+    const moved = [];
+    for (const r of rows) {
+      const from = isoDate(r.from_date), booked = Number(from.slice(0, 4)), year = leaveYearOf(from);
+      const code = r.leave_type || 'CL', days = num(r.total_days);
+      if (booked === year || code === 'LWP' || !days) continue;
+      await bumpUsed(r.employee_id, booked, code, -days);
+      await bumpUsed(r.employee_id, year, code, days);
+      // The row that approval opened early for a year not yet begun goes too,
+      // so April starts on whatever the yearly quota is by then.
+      if (booked > leaveYearNow()) {
+        await pool.query(`DELETE FROM hr_leave_balances WHERE employee_id = $1 AND year = $2 AND type_code = $3 AND used = 0 AND opening = 0`,
+          [r.employee_id, booked, code]);
+      }
+      const after = balanceOf(await ensureBalance(r.employee_id, year, code));
+      await pool.query(`UPDATE leaves SET balance_after = $1 WHERE id = $2`, [after, r.id]);
+      moved.push(`${r.id} ${r.employee_id} ${code} ${days}: ${booked} -> ${year}`);
+    }
+    await setSetting(LEAVE_FY_FLAG, JSON.stringify({ at: new Date().toISOString(), moved }));
+    console.log('[hrms] leave year is now April-March; moved:', moved.join(', ') || 'none');
   }
 
   const balanceOf = (b) => money(num(b.opening) + num(b.accrued) - num(b.used));
@@ -1470,7 +1515,7 @@ function mountHrms(app, ctx) {
     const lv = (await q(`SELECT * FROM leaves WHERE id = $1`, [leaveId]))[0];
     if (!lv) return null;
     const code = lv.leave_type || 'CL';
-    const year = Number(String(isoDate(lv.from_date) || '').slice(0, 4)) || new Date().getFullYear();
+    const year = leaveYearOf(isoDate(lv.from_date));
     const days = num(lv.total_days);
     const wasApproved = /^approved$/i.test(String(lv.status || ''));
     const nowApproved = /^approved$/i.test(String(status || ''));
@@ -1486,7 +1531,7 @@ function mountHrms(app, ctx) {
       if (days > available) {
         return {
           insufficient: true, available, code, days,
-          message: `${lv.user_name || lv.employee_id} has only ${Math.max(0, available)} ${code} day(s) left for ${year} — this request is for ${days}. Reject it and have them apply ${Math.max(0, available) ? `${Math.max(0, available)} day(s) ${code} + the rest as LWP` : 'as LWP'}.`,
+          message: `${lv.user_name || lv.employee_id} has only ${Math.max(0, available)} ${code} day(s) left for ${leaveYearLabel(year)} — this request is for ${days}. Reject it and have them apply ${Math.max(0, available) ? `${Math.max(0, available)} day(s) ${code} + the rest as LWP` : 'as LWP'}.`,
         };
       }
     }
@@ -1540,12 +1585,12 @@ function mountHrms(app, ctx) {
           days,
           comments: lv.approver_comments || '',
           balanceAfter,
-          balanceYear: year,
+          balanceYear: leaveYearLabel(year),
         });
       })().catch((e) => console.error('[hrms] leave decision mail failed:', e.message));
     }
 
-    return { balanceAfter, days, code, year };
+    return { balanceAfter, days, code, year: leaveYearLabel(year) };
   }
 
   mountEmployeeRoutes();
@@ -1587,7 +1632,7 @@ function mountHrms(app, ctx) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active','Staff')`,
       [id, u.id, name, email, String(u.phone || ''), await canonicalDept(u.department), String(u.branch || ''),
         isoDate(u.doj) || new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)]);
-    const year = new Date().getFullYear();
+    const year = leaveYearNow();
     for (const t of await leaveTypes()) await ensureBalance(id, year, t.code);
     return { id, created: true };
   }
@@ -1692,7 +1737,7 @@ function mountHrms(app, ctx) {
 
         const now = new Date();
         const today = istNow().slice(0, 10);
-        const year = Number(today.slice(0, 4));
+        const year = leaveYearNow();   // the balances' year
         const monthStart = today.slice(0, 8) + '01';
 
         const [types, structure, att, slips, docs, team, exits, settings] = await Promise.all([
@@ -1802,7 +1847,7 @@ function mountHrms(app, ctx) {
             || String(e.name).toLowerCase() === String(user?.name || '').toLowerCase();
           if (!mine) return res.status(403).json({ error: 'Not allowed' });
         }
-        const year = Number(req.query.year) || new Date().getFullYear();
+        const year = Number(req.query.year) || leaveYearNow();
         const [structures, leaves, docs, onboarding, exits, slips, types] = await Promise.all([
           q(`SELECT * FROM hr_salary_structure WHERE employee_id = $1 ORDER BY effective_from DESC`, [id]),
           q(`SELECT id, leave_type, from_date, to_date, total_days, half_day, reason, status, approver_name,
@@ -1875,7 +1920,7 @@ function mountHrms(app, ctx) {
         );
         // Seed this year's leave balances up front, so the new joiner's card
         // shows real entitlements instead of a row of zeros.
-        const year = new Date().getFullYear();
+        const year = leaveYearNow();
         for (const t of await leaveTypes()) await ensureBalance(id, year, t.code);
         res.json({ success: true, id, login: newLogin });
       } catch (e) { res.status(500).json({ error: e.message }); }
@@ -2799,7 +2844,7 @@ function mountHrms(app, ctx) {
      =================================================================== */
   function mountLeaveRoutes() {
 
-    const yearOf = (iso) => Number(String(iso || '').slice(0, 4)) || new Date().getFullYear();
+    const yearOf = leaveYearOf;
 
     /* What was left after each leave, in leave-date order: the newest approved
        leave of a type shows today's balance, and each older one adds back the
@@ -2818,7 +2863,7 @@ function mountHrms(app, ctx) {
         q(`SELECT * FROM hr_leave_balances WHERE year >= $1 AND year <= $2 AND employee_id IN (${marks})`, [lo, hi, ...ids]),
         q(`SELECT id, employee_id, leave_type, from_date, total_days FROM leaves
             WHERE LOWER(status) = 'approved' AND from_date >= $1 AND from_date <= $2 AND employee_id IN (${marks})`,
-          [`${lo}-01-01`, `${hi}-12-31`, ...ids]),
+          [leaveYearFrom(lo), leaveYearTo(hi), ...ids]),
       ]);
       const keyOf = (emp, year, code) => `${emp}|${year}|${code}`;
       const bal = new Map(stored.map((s) => [keyOf(s.employee_id, Number(s.year), s.type_code), s]));
@@ -2840,8 +2885,10 @@ function mountHrms(app, ctx) {
         const approved = /^approved$/i.test(r.status || '');
         if (!r.employee_id || code === 'LWP' || !(approved || /pending/i.test(r.status || ''))) return r;
         const b = bal.get(keyOf(r.employee_id, yearOf(r.from_date), code))
-          || { opening: 0, accrued: num(types.find((t) => t.code === code)?.annual_quota), used: 0 };
+          // A past year with no balance on file is unknown, not a full quota.
+          || yearOf(r.from_date) >= leaveYearNow() && { opening: 0, accrued: num(types.find((t) => t.code === code)?.annual_quota), used: 0 };
         const after = approved ? (later.get(String(r.id)) || 0) : 0;
+        if (!b) return r;
         return { ...r, balance_quota: money(num(b.opening) + num(b.accrued)),
           balance_left: money(balanceOf(b) + after), balance_used: money(num(b.used) - after) };
       });
@@ -2901,8 +2948,8 @@ function mountHrms(app, ctx) {
         }
         if (req.query.status && req.query.status !== 'All') { params.push(req.query.status); where.push(`l.status = $${params.length}`); }
         if (req.query.year) {
-          params.push(`${req.query.year}-01-01`); const a = params.length;
-          params.push(`${req.query.year}-12-31`); const b = params.length;
+          params.push(leaveYearFrom(Number(req.query.year))); const a = params.length;
+          params.push(leaveYearTo(Number(req.query.year))); const b = params.length;
           where.push(`l.from_date BETWEEN $${a} AND $${b}`);
         }
         const rows = await q(
@@ -3011,12 +3058,12 @@ function mountHrms(app, ctx) {
             `SELECT COALESCE(SUM(total_days), 0) AS d FROM leaves
               WHERE employee_id = $1 AND leave_type = $2 AND LOWER(status) = 'pending'
                 AND from_date >= $3 AND from_date <= $4`,
-            [employeeId, code, `${yr}-01-01`, `${yr}-12-31`]).catch(() => []))[0];
+            [employeeId, code, leaveYearFrom(yr), leaveYearTo(yr)]).catch(() => []))[0];
           const pending = money(pend?.d);
           const free = money(available - pending);
           if (days > free) {
             return res.status(400).json({
-              error: `Only ${Math.max(0, free)} ${code} day(s) left for ${yr}${pending ? ` (${pending} more already waiting for approval)` : ''} — this request is for ${days}. Apply for fewer days or another leave type.`,
+              error: `Only ${Math.max(0, free)} ${code} day(s) left for ${leaveYearLabel(yr)}${pending ? ` (${pending} more already waiting for approval)` : ''} — this request is for ${days}. Apply for fewer days or another leave type.`,
             });
           }
         }
@@ -3430,7 +3477,7 @@ function mountHrms(app, ctx) {
             }
           }
           if (r.code === 'LWP') continue;
-          const yr = Number(r.from.slice(0, 4));
+          const yr = leaveYearOf(r.from);
           const key = `${r.emp.id}|${yr}|${r.code}`;
           if (used[key] === undefined) used[key] = 0;
           const available = balanceOf(await ensureBalance(r.emp.id, yr, r.code)) - used[key];
@@ -3454,7 +3501,7 @@ function mountHrms(app, ctx) {
                r.from, r.to, r.reason, by, by, by],
             ));
             if (r.code !== 'LWP') {
-              const yr = Number(r.from.slice(0, 4));
+              const yr = leaveYearOf(r.from);
               await bumpUsed(r.emp.id, yr, r.code, r.days);
               const after = balanceOf(await ensureBalance(r.emp.id, yr, r.code));
               await pool.query(`UPDATE leaves SET balance_after = $1 WHERE id = $2`, [after, id]);
@@ -3613,7 +3660,7 @@ function mountHrms(app, ctx) {
        else only their own. */
     app.get('/api/hr/leave-balances/history', requireAuth, hrReady, async (req, res) => {
       try {
-        const year = Number(req.query.year) || new Date().getFullYear();
+        const year = Number(req.query.year) || leaveYearNow();
         const empId = isAdminUser(req.session?.user) && String(req.query.employeeId || '') !== 'me'
           ? String(req.query.employeeId || '')
           : ((await selfEmployee(req.session?.user))?.id || NO_MATCH);
@@ -3622,7 +3669,7 @@ function mountHrms(app, ctx) {
              FROM leaves
             WHERE employee_id = $1 AND status = 'Approved' AND from_date >= $2 AND from_date <= $3
             ORDER BY from_date DESC`,
-          [empId, `${year}-01-01`, `${year}-12-31`],
+          [empId, leaveYearFrom(year), leaveYearTo(year)],
         );
         res.json(await withBalanceLeft(rows.map((r) => ({ ...r, from_date: isoDate(r.from_date), to_date: isoDate(r.to_date) }))));
       } catch (e) { res.status(500).json({ error: e.message }); }
@@ -3630,7 +3677,7 @@ function mountHrms(app, ctx) {
 
     app.get('/api/hr/leave-balances', requireAuth, hrReady, async (req, res) => {
       try {
-        const year = Number(req.query.year) || new Date().getFullYear();
+        const year = Number(req.query.year) || leaveYearNow();
         const types = await leaveTypes();
         // Same scoping as the request list: your own balances unless you are
         // the one who approves leave. employeeId=me is always the caller's own
@@ -3661,11 +3708,11 @@ function mountHrms(app, ctx) {
     });
 
     // Setting an opening or an entitlement by hand — a mid-year joiner with a
-    // pro-rated quota, or a carry-forward brought over from last year.
+    // pro-rated quota.
     app.post('/api/hr/leave-balances', requireAuth, requireAdmin, hrReady, async (req, res) => {
       try {
         const b = req.body || {};
-        const year = Number(b.year) || new Date().getFullYear();
+        const year = Number(b.year) || leaveYearNow();
         const rows = Array.isArray(b.rows) ? b.rows : [b];
         for (const r of rows) {
           if (!r.employeeId || !r.code) continue;
@@ -3688,32 +3735,6 @@ function mountHrms(app, ctx) {
         const r = await applyLeaveBalanceSeed();
         await setSetting(LEAVE_SEED_FLAG, JSON.stringify({ at: new Date().toISOString(), by: req.session?.user?.name || '', applied: r.applied.length, unmatched: r.unmatched, ambiguous: r.ambiguous }));
         res.json({ success: true, ...r });
-      } catch (e) { res.status(500).json({ error: e.message }); }
-    });
-
-    /* Year-end carry forward. PL carries (capped at max_carry), CL and SL
-       lapse — which is what the leave-type table says, so the rule lives
-       there rather than in this code. */
-    app.post('/api/hr/leave-balances/carry-forward', requireAuth, requireAdmin, hrReady, async (req, res) => {
-      try {
-        const fromYear = Number(req.body?.fromYear) || (new Date().getFullYear() - 1);
-        const toYear = fromYear + 1;
-        const types = await leaveTypes();
-        const emps = await q(`SELECT id FROM hr_employees WHERE status = 'Active'`);
-        let carried = 0;
-        for (const e of emps) {
-          for (const t of types) {
-            const prev = await ensureBalance(e.id, fromYear, t.code);
-            const left = t.carry_forward ? Math.min(balanceOf(prev), num(t.max_carry) || Infinity) : 0;
-            await pool.query(
-              `INSERT INTO hr_leave_balances (employee_id, year, type_code, opening, accrued, used)
-               VALUES ($1,$2,$3,$4,$5,0) ON CONFLICT (employee_id, year, type_code) DO UPDATE SET opening = $6, accrued = $7`,
-              [e.id, toYear, t.code, money(left), num(t.annual_quota), money(left), num(t.annual_quota)],
-            );
-            if (left) carried += 1;
-          }
-        }
-        res.json({ success: true, toYear, carried });
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 
@@ -4299,11 +4320,11 @@ function mountHrms(app, ctx) {
           const taken = await q(
             `SELECT employee_id, leave_type, SUM(total_days) AS days FROM leaves
               WHERE status = 'Approved' AND employee_id IS NOT NULL AND from_date BETWEEN $1 AND $2
-              GROUP BY employee_id, leave_type`, [`${year}-01-01`, `${year}-12-31`]).catch(() => []);
+              GROUP BY employee_id, leave_type`, [leaveYearFrom(year), leaveYearTo(year)]).catch(() => []);
           const balByKey = {}; for (const b of balances) balByKey[b.employee_id + '|' + b.type_code] = b;
           const takenByKey = {}; for (const t of taken) takenByKey[t.employee_id + '|' + t.leave_type] = num(t.days);
           return res.json({
-            title: `Leave Register — ${year}`,
+            title: `Leave Register — ${leaveYearLabel(year)} (April to March)`,
             summary: {
               'Employees': active.length,
               'Leave Days Taken': money(taken.reduce((t, r) => t + num(r.days), 0)),
@@ -4905,7 +4926,7 @@ function mountHrms(app, ctx) {
         /* Employees + their salary structure + their leave balances. The
            sheet carried all three on one very wide row; they land in three
            tables here, which is what makes history and payroll possible. */
-        const year = new Date().getFullYear();
+        const year = leaveYearNow();
         const types = await leaveTypes();
         async function importPerson(r, code, empType, nameKey) {
           const name = val(r, nameKey);

@@ -28,7 +28,7 @@ window.Pages['hr-reports'] = (() => {
     { key: 'headcount',       label: 'Headcount Register',    needs: [],               hint: 'Everyone on the rolls with tenure and status' },
     { key: 'attrition',       label: 'Joiners & Leavers',     needs: ['year'],         hint: 'Who joined, who left, and the attrition rate' },
     { key: 'attendance',      label: 'Attendance Summary',    needs: ['month', 'year'], hint: 'Present, absent, half days and late marks' },
-    { key: 'leave',           label: 'Leave Register',        needs: ['year'],         hint: 'Entitlement, taken and balance by leave type' },
+    { key: 'leave',           label: 'Leave Register',        needs: ['year'],         hint: 'Entitlement, taken and balance by leave type — April of the chosen year to next March' },
     { key: 'salary-register', label: 'Salary Register',       needs: ['month', 'year'], hint: 'Every head of every payslip for the month' },
     { key: 'statutory',       label: 'Statutory Deductions',  needs: ['month', 'year'], hint: 'PF, ESIC, professional tax and TDS' },
     { key: 'celebrations',    label: 'Birthdays & Anniversaries', needs: ['month'],    hint: 'Whose month it is' },
