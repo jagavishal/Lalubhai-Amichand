@@ -2801,6 +2801,57 @@ function mountHrms(app, ctx) {
 
     const yearOf = (iso) => Number(String(iso || '').slice(0, 4)) || new Date().getFullYear();
 
+    /* What was left after each leave, in leave-date order: the newest approved
+       leave of a type shows today's balance, and each older one adds back the
+       days taken after it. Worked out from the whole approved history, not
+       the rows being sent — an approver's list holds only part of it. The
+       figure stored at approval is not used: it follows the order leaves were
+       approved in, and is blank on the older rows. Pending rows get today's. */
+    async function addBalanceLeft(rows) {
+      const ids = [...new Set(rows.map((r) => r.employee_id).filter(Boolean))];
+      if (!ids.length) return rows;
+      const years = rows.map((r) => yearOf(r.from_date));
+      const lo = Math.min(...years), hi = Math.max(...years);
+      const marks = ids.map((_, i) => `$${i + 3}`).join(',');
+      const [types, stored, taken] = await Promise.all([
+        leaveTypes(),
+        q(`SELECT * FROM hr_leave_balances WHERE year >= $1 AND year <= $2 AND employee_id IN (${marks})`, [lo, hi, ...ids]),
+        q(`SELECT id, employee_id, leave_type, from_date, total_days FROM leaves
+            WHERE LOWER(status) = 'approved' AND from_date >= $1 AND from_date <= $2 AND employee_id IN (${marks})`,
+          [`${lo}-01-01`, `${hi}-12-31`, ...ids]),
+      ]);
+      const keyOf = (emp, year, code) => `${emp}|${year}|${code}`;
+      const bal = new Map(stored.map((s) => [keyOf(s.employee_id, Number(s.year), s.type_code), s]));
+      const groups = new Map();
+      for (const t of taken) {
+        const from = isoDate(t.from_date);
+        const k = keyOf(t.employee_id, yearOf(from), t.leave_type || 'CL');
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push({ id: String(t.id), from, days: num(t.total_days) });
+      }
+      const later = new Map();   // leave id → days of the same type taken after it
+      for (const list of groups.values()) {
+        list.sort((a, b) => b.from.localeCompare(a.from) || b.id.localeCompare(a.id));
+        let sum = 0;
+        for (const t of list) { later.set(t.id, sum); sum += t.days; }
+      }
+      return rows.map((r) => {
+        const code = r.leave_type || 'CL';
+        const approved = /^approved$/i.test(r.status || '');
+        if (!r.employee_id || code === 'LWP' || !(approved || /pending/i.test(r.status || ''))) return r;
+        const b = bal.get(keyOf(r.employee_id, yearOf(r.from_date), code))
+          || { opening: 0, accrued: num(types.find((t) => t.code === code)?.annual_quota), used: 0 };
+        const after = approved ? (later.get(String(r.id)) || 0) : 0;
+        return { ...r, balance_quota: money(num(b.opening) + num(b.accrued)),
+          balance_left: money(balanceOf(b) + after), balance_used: money(num(b.used) - after) };
+      });
+    }
+    // The list must still open if the balances cannot be worked out.
+    const withBalanceLeft = (rows) => addBalanceLeft(rows).catch((e) => {
+      console.error('[hrms] leave balances for the list failed:', e.message);
+      return rows;
+    });
+
     /* Leave reasons are personal — illness, bereavement, family trouble. An
        Admin or HOD sees the whole company because approving is their job;
        everyone else sees only their own requests, whatever they ask for.
@@ -2867,11 +2918,11 @@ function mountHrms(app, ctx) {
             ORDER BY l.created_at DESC LIMIT 500`,
           params,
         );
-        res.json(rows.map((r) => ({
+        res.json(await withBalanceLeft(rows.map((r) => ({
           ...r, from_date: isoDate(r.from_date), to_date: isoDate(r.to_date),
           employee_name: r.employee_name || r.user_name,
           employee_inactive: Number(r.employee_inactive) === 1,
-        })));
+        }))));
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 
@@ -3567,13 +3618,13 @@ function mountHrms(app, ctx) {
           ? String(req.query.employeeId || '')
           : ((await selfEmployee(req.session?.user))?.id || NO_MATCH);
         const rows = await q(
-          `SELECT id, leave_type, from_date, to_date, total_days, half_day, reason, decided_by, decided_at
+          `SELECT id, employee_id, status, leave_type, from_date, to_date, total_days, half_day, reason, decided_by, decided_at
              FROM leaves
             WHERE employee_id = $1 AND status = 'Approved' AND from_date >= $2 AND from_date <= $3
             ORDER BY from_date DESC`,
           [empId, `${year}-01-01`, `${year}-12-31`],
         );
-        res.json(rows.map((r) => ({ ...r, from_date: isoDate(r.from_date), to_date: isoDate(r.to_date) })));
+        res.json(await withBalanceLeft(rows.map((r) => ({ ...r, from_date: isoDate(r.from_date), to_date: isoDate(r.to_date) }))));
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 

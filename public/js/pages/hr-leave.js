@@ -25,7 +25,7 @@ window.Pages['hr-leave'] = (() => {
   // Older rows say "pending" or "Pending Level 1"; all of them are Pending here.
   const statusIs = (l, s) => s === 'All' || (s === 'Pending' ? /pending/i.test(l.status || '')
     : String(l.status || '').toLowerCase() === s.toLowerCase());
-  /* Clicking a balance (a "My Leave Balance" card, a Balance Now figure, or
+  /* Clicking a balance (a "My Leave Balance" card, a Balance Left figure, or
      a card on the Profile page) narrows the list to the leaves behind it:
      one employee, one type, one year. { id, name, code, year, extra } */
   let _focus = null, _pendingFocus = '';
@@ -246,22 +246,22 @@ window.Pages['hr-leave'] = (() => {
     </div>`;
   }
 
-  /* What is left NOW of the type a request is for, in the year that request
-     falls in. The list used to show the figure stored at approval, so one
-     person's rows read 2, 1, 3, 2, 3 with no type or year beside them. */
-  function balanceNow(l) {
+  /* What was left after this leave — the server works it out row by row, so
+     one person's CL reads 3, 2, 1 down the dates. A waiting request shows
+     what is left today; rejected and cancelled ones took nothing. */
+  function balanceLeft(l) {
     const code = l.leave_type || 'CL';
     if (code === 'LWP') return '<span style="color:#94a3b8;">Unpaid</span>';
-    const year = String(l.from_date || '').slice(0, 4);
-    const c = _balByYear[year]?.[l.employee_id]?.cells?.[code];
-    if (!c) return '—';
-    const entitled = H.num(c.opening) + H.num(c.accrued);
+    if (l.balance_left == null) return '—';
+    const quota = H.num(l.balance_quota), left = H.num(l.balance_left);
     // A type with no quota (EL) has nothing to run down — say what was taken.
-    const main = entitled ? `${H.num(c.balance)} ${H.esc(code)} left` : `${H.num(c.used)} ${H.esc(code)} taken`;
-    const colour = entitled && H.num(c.balance) <= 0 ? '#b91c1c' : '#0f172a';
+    const text = quota ? `${left} ${H.esc(code)} left` : `${H.num(l.balance_used)} ${H.esc(code)} taken`;
+    const colour = quota && left <= 0 ? '#b91c1c' : '#0f172a';
+    const year = String(l.from_date || '').slice(0, 4);
+    // Only somebody whose balances this login can read opens their dates.
+    if (!_balByYear[year]?.[l.employee_id]) return `<span style="font-weight:600;color:${colour};white-space:nowrap;">${text}</span>`;
     return `<button type="button" class="hrl-focus" data-id="${H.esc(l.employee_id)}" data-name="${H.esc(l.employee_name || l.user_name || '')}" data-code="${H.esc(code)}" data-year="${H.esc(year)}"
-        title="See the dates of this ${H.esc(code)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit;font-weight:600;color:${colour};white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;">${main}</button>
-      <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;">${entitled ? `of ${entitled} · ` : ''}year ${H.esc(year)}</div>`;
+        title="See every ${H.esc(code)} taken in ${H.esc(year)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit;font-weight:600;color:${colour};white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;">${text}</button>`;
   }
 
   function periodText(l) {
@@ -313,7 +313,7 @@ window.Pages['hr-leave'] = (() => {
          <div style="font-size:11.5px;color:#64748b;">${H.esc(daysText(l))} · ${H.esc([l.leave_type, typeName(l.leave_type)].filter(Boolean).join(' — ') || 'Leave')}</div>`,
         `<div style="max-width:320px;">${H.esc(l.reason || '—')}</div>`,
         H.statusPill(l.status),
-        balanceNow(l),
+        balanceLeft(l),
         actions,
       ];
     });
@@ -322,7 +322,7 @@ window.Pages['hr-leave'] = (() => {
     // and has nothing to approve — so it drops the first and last columns.
     // m: how each column reads as a card on a phone (see H.table).
     const cols = [{ label: 'Employee', m: 'title' }, { label: 'Leave', m: admin ? undefined : 'title' },
-      'Reason', 'Status', 'Balance Now'];
+      'Reason', 'Status', 'Balance Left'];
     if (admin) cols.push({ label: 'Action', nowrap: true, m: 'actions' });
     const shownCols = admin ? cols : cols.slice(1);
     const shownRows = rows.map((r) => (admin ? r : r.slice(1, 5)));
@@ -1001,7 +1001,7 @@ window.Pages['hr-leave'] = (() => {
       ['Leave ID', 'Employee Code', 'Employee', 'Type', 'From', 'To', 'Days', 'Half Day', 'Reason', 'Status', 'Balance After'],
       filteredLeaves().map((l) => [l.id, l.employee_id || '', l.employee_name || l.user_name || '', l.leave_type || '',
         l.from_date || '', l.to_date || '', H.num(l.total_days), l.half_day || 'full',
-        l.reason || '', l.status || '', l.balance_after ?? '']));
+        l.reason || '', l.status || '', /^approved$/i.test(l.status || '') ? (l.balance_left ?? '') : '']));
     H.toast('Leave requests exported');
   }
 
