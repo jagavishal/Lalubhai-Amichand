@@ -21,13 +21,18 @@ window.Pages['hr-leave'] = (() => {
   // Narrowing within the loaded year, done here rather than on the server:
   // type, a date window (any overlap counts) and, for HR, a name search.
   let _typeFilter = 'All', _fromFilter = '', _toFilter = '', _searchFilter = '';
-  function filteredLeaves() {
+  let _moreFilters = false;   // Type / From / To stay folded until asked for
+  // Older rows say "pending" or "Pending Level 1"; all of them are Pending here.
+  const statusIs = (l, s) => s === 'All' || (s === 'Pending' ? /pending/i.test(l.status || '')
+    : String(l.status || '').toLowerCase() === s.toLowerCase());
+  function filteredLeaves(anyStatus) {
     const q = _searchFilter.trim().toLowerCase();
     // Requests holds active employees only; the Inactive Employees tab holds
     // the rest (login off on the Users page or employee record not Active).
     const wantInactive = _tab === 'inactive';
     return _leaves.filter((l) => {
       if (!!l.employee_inactive !== wantInactive) return false;
+      if (!anyStatus && !statusIs(l, _statusFilter)) return false;
       if (_typeFilter !== 'All' && (l.leave_type || '') !== _typeFilter) return false;
       const from = String(l.from_date || '').slice(0, 10), to = String(l.to_date || l.from_date || '').slice(0, 10);
       if (_fromFilter && to < _fromFilter) return false;
@@ -48,10 +53,22 @@ window.Pages['hr-leave'] = (() => {
     if (!_masters.employees.length) _masters = await H.api('/api/hr/masters');
     _types = _masters.leaveTypes || [];
   }
+  /* The current year also brings next year's leave along: a January leave
+     approved in December was missing from the list until the year was changed
+     by hand. Balances come for the same years, one set per year. */
+  let _balByYear = {};
   const loadRequests = async () => {
-    const p = new URLSearchParams({ year: _year });
-    if (_statusFilter !== 'All') p.set('status', _statusFilter);
-    _leaves = await H.api('/api/hr/leaves?' + p.toString()) || [];
+    const years = _year === new Date().getFullYear() ? [_year + 1, _year] : [_year];
+    const [lists, bals] = await Promise.all([
+      Promise.all(years.map((y) => H.api(`/api/hr/leaves?year=${y}`))),
+      // The list must still open if the balances cannot be read.
+      Promise.all(years.map((y) => H.api(`/api/hr/leave-balances?year=${y}`).catch(() => null))),
+    ]);
+    _leaves = lists.flatMap((l) => l || []);
+    _balByYear = {};
+    years.forEach((y, i) => {
+      _balByYear[y] = Object.fromEntries((bals[i]?.rows || []).map((r) => [r.id, r]));
+    });
   };
   const loadBalances = async () => { _balances = await H.api(`/api/hr/leave-balances?year=${_year}`); };
   // The caller's own row for the "My Leave Balance" strip — fetched as
@@ -69,7 +86,6 @@ window.Pages['hr-leave'] = (() => {
     const admin = H.isAdmin();
     const activeLeaves = _leaves.filter((l) => !l.employee_inactive);
     const inactiveCount = _leaves.length - activeLeaves.length;
-    const pending = activeLeaves.filter((l) => /pending/i.test(l.status)).length;
 
     const TABS = [{ key: 'requests', label: 'Requests', count: activeLeaves.length }];
     if (admin || inactiveCount) TABS.push({ key: 'inactive', label: 'Inactive Employees', count: inactiveCount });
@@ -95,9 +111,6 @@ window.Pages['hr-leave'] = (() => {
           admin ? 'Requests, approvals, balances and the holiday calendar' : 'Apply for leave and track your balance',
           (admin ? `<button id="hrl-import" class="btn-secondary btn-sm">Upload CSV</button>` : '')
           + `<button id="hrl-apply" class="btn-primary btn-sm">+ Apply for Leave</button>`)}
-        ${admin && pending ? `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:11px 14px;
-           margin-bottom:14px;font-size:12.5px;color:#92400e;">
-           ${pending} leave request${pending === 1 ? '' : 's'} waiting on a decision.</div>` : ''}
         ${H.tabs('hrl', TABS, _tab)}
         <div id="hrl-body">${body(admin)}</div>
       </div>`;
@@ -178,12 +191,61 @@ window.Pages['hr-leave'] = (() => {
     </div>`;
   }
 
+  /* What is left NOW of the type a request is for, in the year that request
+     falls in. The list used to show the figure stored at approval, so one
+     person's rows read 2, 1, 3, 2, 3 with no type or year beside them. */
+  function balanceNow(l) {
+    const code = l.leave_type || 'CL';
+    if (code === 'LWP') return '<span style="color:#94a3b8;">Unpaid</span>';
+    const year = String(l.from_date || '').slice(0, 4);
+    const c = _balByYear[year]?.[l.employee_id]?.cells?.[code];
+    if (!c) return '—';
+    const entitled = H.num(c.opening) + H.num(c.accrued);
+    // A type with no quota (EL) has nothing to run down — say what was taken.
+    const main = entitled ? `${H.num(c.balance)} ${H.esc(code)} left` : `${H.num(c.used)} ${H.esc(code)} taken`;
+    const colour = entitled && H.num(c.balance) <= 0 ? '#b91c1c' : '#0f172a';
+    return `<div style="font-weight:600;color:${colour};white-space:nowrap;">${main}</div>
+      <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;">${entitled ? `of ${entitled} · ` : ''}year ${H.esc(year)}</div>`;
+  }
+
+  function periodText(l) {
+    const from = String(l.from_date || '').slice(0, 10), to = String(l.to_date || '').slice(0, 10);
+    return H.fmtDate(from) + (to && to !== from ? ` – ${H.fmtDate(to)}` : '');
+  }
+  function daysText(l) {
+    if (l.half_day && l.half_day !== 'full') return `Half day (${l.half_day} half)`;
+    const n = H.num(l.total_days);
+    return `${n} ${n === 1 ? 'day' : 'days'}`;
+  }
+
+  // One click per status, each with its count — in place of a dropdown and
+  // the separate "waiting on a decision" banner.
+  function statusChips(list) {
+    return `<div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px;">
+      ${['All', ...STATUSES].map((s) => {
+        const n = list.filter((l) => statusIs(l, s)).length;
+        const on = s === _statusFilter;
+        if (s === 'Cancelled' && !n && !on) return '';
+        const waiting = s === 'Pending' && n && !on;
+        return `<button type="button" class="hrl-status" data-status="${s}" aria-pressed="${on}"
+          style="cursor:pointer;border-radius:999px;padding:6px 14px;font:inherit;font-size:12.5px;font-weight:600;
+          border:1.5px solid ${on ? 'var(--color-primary)' : (waiting ? '#fcd34d' : '#e2e8f0')};
+          background:${on ? 'var(--color-primary)' : (waiting ? '#fffbeb' : '#fff')};
+          color:${on ? '#fff' : (waiting ? '#92400e' : '#475569')};">${s} (${n})</button>`;
+      }).join('')}
+    </div>`;
+  }
+
   function requestsView(admin) {
-    const rows = filteredLeaves().map((l) => {
-      const pending = /pending/i.test(l.status);
+    const typeName = (code) => (_types.find((t) => t.code === code) || {}).name || '';
+    const matching = filteredLeaves(true);
+    // Whatever still needs a decision comes first; the rest keep their order.
+    const isPending = (l) => (statusIs(l, 'Pending') ? 0 : 1);
+    const shown = filteredLeaves().sort((a, b) => isPending(a) - isPending(b));
+    const rows = shown.map((l) => {
       const actions = admin
         ? `<div style="display:flex;gap:5px;white-space:nowrap;">
-             ${pending ? `<button class="btn-success btn-xs hrl-ok" data-id="${H.esc(l.id)}">Approve</button>
+             ${statusIs(l, 'Pending') ? `<button class="btn-success btn-xs hrl-ok" data-id="${H.esc(l.id)}">Approve</button>
                           <button class="btn-danger btn-xs hrl-no" data-id="${H.esc(l.id)}">Reject</button>`
                        : `<button class="btn-ghost btn-xs hrl-reopen" data-id="${H.esc(l.id)}">Change</button>`}
            </div>`
@@ -191,15 +253,11 @@ window.Pages['hr-leave'] = (() => {
       return [
         `<div style="font-weight:600;color:#0f172a;">${H.esc(l.employee_name || l.user_name || '—')}</div>
          <div style="font-size:10.5px;color:#94a3b8;">${H.esc(l.employee_id || '—')}${l.department ? ' · ' + H.esc(l.department) : ''}</div>`,
-        `<b>${H.esc(l.leave_type || '—')}</b>`,
-        `${H.fmtDate(l.from_date)}<div style="font-size:10.5px;color:#94a3b8;">to ${H.fmtDate(l.to_date)}</div>`,
-        `${H.num(l.total_days)}${l.half_day && l.half_day !== 'full' ? `<div style="font-size:10px;color:#b45309;">${H.esc(l.half_day)} half</div>` : ''}`,
-        `<div style="max-width:220px;">${H.esc(l.reason || '—')}</div>`,
+        `<div style="font-weight:600;color:#0f172a;">${periodText(l)}</div>
+         <div style="font-size:11.5px;color:#64748b;">${H.esc(daysText(l))} · ${H.esc([l.leave_type, typeName(l.leave_type)].filter(Boolean).join(' — ') || 'Leave')}</div>`,
+        `<div style="max-width:320px;">${H.esc(l.reason || '—')}</div>`,
         H.statusPill(l.status),
-        // Only an approval takes days off. A rejected/cancelled row's stored
-        // figure is just what was left when it was decided, and next to
-        // "Rejected" it read as if the leave had been deducted anyway.
-        l.balance_after == null || !/^approved$/i.test(l.status || '') ? '—' : H.num(l.balance_after),
+        balanceNow(l),
         actions,
       ];
     });
@@ -207,25 +265,32 @@ window.Pages['hr-leave'] = (() => {
     // An employee's own list does not need a column repeating their own name,
     // and has nothing to approve — so it drops the first and last columns.
     // m: how each column reads as a card on a phone (see H.table).
-    const cols = [{ label: 'Employee', m: 'title' }, { label: 'Type', m: admin ? undefined : 'title' }, 'Period',
-      { label: 'Days', align: 'right' }, 'Reason', 'Status', { label: 'Balance After', align: 'right' }];
+    const cols = [{ label: 'Employee', m: 'title' }, { label: 'Leave', m: admin ? undefined : 'title' },
+      'Reason', 'Status', 'Balance Now'];
     if (admin) cols.push({ label: 'Action', nowrap: true, m: 'actions' });
     const shownCols = admin ? cols : cols.slice(1);
-    const shownRows = rows.map((r) => (admin ? r : r.slice(1, 7)));
+    const shownRows = rows.map((r) => (admin ? r : r.slice(1, 5)));
+    const thisYear = new Date().getFullYear();
+    const years = H.yearList().map((y) => ({ value: y, label: y === thisYear ? `${y} + upcoming` : String(y) }));
+    const extra = [_typeFilter !== 'All', _fromFilter, _toFilter].filter(Boolean).length;
 
     return `
       ${_tab === 'inactive' ? `<div style="font-size:12px;color:#64748b;margin-bottom:11px;">
         Leave of employees who are inactive — login switched off on the Users page, or employee record not Active.
         They are kept here, out of Requests.</div>` : myBalanceStrip()}
+      ${statusChips(matching)}
       <div class="hrl-filt" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
            display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:11px;align-items:end;">
         ${admin ? H.field('hrl-f-search', 'Employee', _searchFilter, { placeholder: 'Name or code' }) : ''}
-        ${H.select('hrl-f-type', 'Type', _typeFilter, ['All', ...(_types.length ? _types.map((t) => t.code) : ['PL', 'CL', 'SL', 'EL', 'LWP'])])}
-        ${H.select('hrl-f-status', 'Status', _statusFilter, ['All', ...STATUSES])}
-        ${H.select('hrl-f-year', 'Year', _year, H.yearList())}
-        ${H.field('hrl-f-from', 'From', _fromFilter, { type: 'date' })}
-        ${H.field('hrl-f-to', 'To', _toFilter, { type: 'date' })}
-        <div><button id="hrl-export" class="btn-secondary btn-sm" style="width:100%;">Export CSV</button></div>
+        ${H.select('hrl-f-year', 'Year', _year, years)}
+        ${_moreFilters ? `
+          ${H.select('hrl-f-type', 'Type', _typeFilter, ['All', ...(_types.length ? _types.map((t) => t.code) : ['PL', 'CL', 'SL', 'EL', 'LWP'])])}
+          ${H.field('hrl-f-from', 'From', _fromFilter, { type: 'date' })}
+          ${H.field('hrl-f-to', 'To', _toFilter, { type: 'date' })}` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="hrl-more" class="btn-ghost btn-sm" aria-expanded="${_moreFilters}">${_moreFilters ? (extra ? 'Clear extra filters' : 'Fewer filters') : 'More filters'}</button>
+          <button id="hrl-export" class="btn-secondary btn-sm">Export CSV</button>
+        </div>
       </div>
       ${H.table(shownCols, shownRows,
         { empty: _tab === 'inactive' ? 'No leave of inactive employees for these filters'
@@ -353,7 +418,14 @@ window.Pages['hr-leave'] = (() => {
 
     on('hrl-apply', 'click', openApply);
     on('hrl-import', 'click', importLeaves);
-    on('hrl-f-status', 'change', (e) => { _statusFilter = e.target.value; reload(loadRequests); });
+    document.querySelectorAll('.hrl-status').forEach((b) => b.addEventListener('click', () => { _statusFilter = b.dataset.status; render(); }));
+    // Folding the extra filters away also clears them — a hidden filter that
+    // still narrows the list looks like missing leave.
+    on('hrl-more', 'click', () => {
+      _moreFilters = !_moreFilters;
+      if (!_moreFilters) { _typeFilter = 'All'; _fromFilter = ''; _toFilter = ''; }
+      render();
+    });
     on('hrl-f-type', 'change', (e) => { _typeFilter = e.target.value; render(); });
     on('hrl-f-from', 'change', (e) => { _fromFilter = e.target.value; render(); });
     on('hrl-f-to', 'change', (e) => { _toFilter = e.target.value; render(); });
@@ -396,8 +468,9 @@ window.Pages['hr-leave'] = (() => {
   async function decide(id, status) {
     try {
       const r = await H.patch('/api/hr/leaves', { id, status });
+      Object.keys(_balCache).forEach((k) => delete _balCache[k]);
       H.toast(status === 'Approved'
-        ? `Approved${r.balanceAfter != null ? ` — ${r.balanceAfter} day(s) left` : ''}`
+        ? `Approved${r.balanceAfter != null ? ` — ${r.balanceAfter} ${r.code || ''} day(s) left for ${r.year || ''}` : ''}`
         : 'Request rejected');
       await loadRequests();
       _balances = null;
@@ -438,10 +511,10 @@ window.Pages['hr-leave'] = (() => {
      deciding whether to take three days is exactly when "how many have I got"
      matters — so it is on screen there rather than a tab away. */
   const _balCache = {};
-  async function balancesFor(employeeId) {
-    const key = employeeId || 'me';
+  async function balancesFor(employeeId, year) {
+    const key = `${employeeId || 'me'}|${year}`;
     if (_balCache[key]) return _balCache[key];
-    const url = `/api/hr/leave-balances?year=${new Date().getFullYear()}`
+    const url = `/api/hr/leave-balances?year=${year}`
       + (employeeId ? `&employeeId=${encodeURIComponent(employeeId)}` : '');
     const data = await H.api(url).catch(() => null);
     // The server scopes a non-admin to themselves and ignores the id, so the
@@ -536,7 +609,12 @@ window.Pages['hr-leave'] = (() => {
            PL, which is the actual decision being made here. */
         async function paintBalances() {
           if (!balBox) return;
-          const row = await balancesFor(admin ? (empSel && empSel.value) : null);
+          // The leave comes out of the year it starts in, so that year's
+          // balance is the one to show — not always the current year's.
+          const year = Number(String(from.value).slice(0, 4)) || new Date().getFullYear();
+          const row = await balancesFor(admin ? (empSel && empSel.value) : null, year);
+          // A slower answer for a year picked earlier must not overwrite this one.
+          if (year !== (Number(String(from.value).slice(0, 4)) || new Date().getFullYear())) return;
           if (!row) { balBox.innerHTML = ''; return; }
           const code = type ? type.value : '';
           const days = requestedDays();
@@ -571,12 +649,12 @@ window.Pages['hr-leave'] = (() => {
                     Only ${left} ${H.esc(code)} left — ${H.num(days - left)} of these ${days} day(s) will be loss of pay.
                     You can still apply.</div>`
                 : `<div style="font-size:11.5px;color:#64748b;margin-top:7px;">
-                    ${left} ${H.esc(code)} available — ${remaining} would remain after this request.</div>`;
+                    ${left} ${H.esc(code)} available for ${year} — ${remaining} would remain after this request.</div>`;
             }
           }
           balBox.innerHTML = `
             <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
-                 color:#94a3b8;margin-bottom:6px;">Leave Balance ${row.name ? '\u00b7 ' + H.esc(row.name) : ''}</div>
+                 color:#94a3b8;margin-bottom:6px;">Leave Balance ${year} ${row.name ? '\u00b7 ' + H.esc(row.name) : ''}</div>
             <div style="display:flex;gap:7px;flex-wrap:wrap;">${chips}</div>${after}`;
         }
 

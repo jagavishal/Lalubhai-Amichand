@@ -185,7 +185,7 @@ window.Pages.approvals = {
         method: 'PATCH', body: JSON.stringify({ id, status }),
       });
       Utils.showToast(status === 'Approved'
-        ? `Approved${r && r.balanceAfter != null ? ` — ${r.balanceAfter} day(s) left` : ''}`
+        ? `Approved${r && r.balanceAfter != null ? ` — ${r.balanceAfter} ${r.code || ''} day(s) left for ${r.year || ''}` : ''}`
         : 'Request rejected');
       this._leaveRequests = this._leaveRequests.filter(l => l.id !== id);
     } catch (e) {

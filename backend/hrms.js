@@ -1540,11 +1540,12 @@ function mountHrms(app, ctx) {
           days,
           comments: lv.approver_comments || '',
           balanceAfter,
+          balanceYear: year,
         });
       })().catch((e) => console.error('[hrms] leave decision mail failed:', e.message));
     }
 
-    return { balanceAfter, days, code };
+    return { balanceAfter, days, code, year };
   }
 
   mountEmployeeRoutes();
@@ -3549,7 +3550,7 @@ function mountHrms(app, ctx) {
         if (b.comments != null) {
           await pool.query(`UPDATE leaves SET approver_comments = $1 WHERE id = $2`, [b.comments, id]);
         }
-        res.json({ success: true, balanceAfter: decision.balanceAfter });
+        res.json({ success: true, balanceAfter: decision.balanceAfter, code: decision.code, year: decision.year });
       } catch (e) { res.status(500).json({ error: e.message }); }
     });
 

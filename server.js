@@ -1837,29 +1837,31 @@ async function sendLeaveRequestEmail({ leaveId, toEmail, toName, applicantName, 
 }
 
 // Sent back to the applicant once somebody decides.
-async function sendLeaveDecisionEmail({ toEmail, toName, status, decidedBy, leaveType, fromDate, toDate, days, comments, balanceAfter }) {
+async function sendLeaveDecisionEmail({ toEmail, toName, status, decidedBy, leaveType, fromDate, toDate, days, comments, balanceAfter, balanceYear }) {
   const mailer = getMailer();
   if (!mailer || !toEmail) {
     console.log('[email] leave decision not sent — mailer:', !!mailer, '| to:', toEmail || '(none)');
     return;
   }
   const approved = /^approved$/i.test(String(status || ''));
+  const day = (iso) => (iso ? new Date(iso + 'T00:00:00Z').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '');
   try {
     await mailer.sendMail({
       from: `"Lallubhai Amichand ERP" <${process.env.SMTP_USER}>`,
       to: toEmail,
-      subject: `Leave ${status}: ${leaveType} ${fromDate}${toDate && toDate !== fromDate ? ' to ' + toDate : ''}`,
+      subject: `Leave ${status}: ${leaveType} ${day(fromDate)}${toDate && toDate !== fromDate ? ' to ' + day(toDate) : ''}`,
       html: _leaveMailHtml({
         heading: `Leave ${status}`,
         colour: approved ? '#15803d' : '#b91c1c',
         lead: `Hi <b>${toName || 'there'}</b>, your leave request has been <b>${String(status).toLowerCase()}</b>${decidedBy ? ` by <b>${decidedBy}</b>` : ''}.`,
         rows: [
           ['Leave Type', leaveType],
-          ['From', fromDate],
-          ['To', toDate],
+          ['From', day(fromDate)],
+          ['To', day(toDate)],
           ['Days', days],
           ['Comments', comments],
-          ['Balance Left', balanceAfter == null ? '' : String(balanceAfter)],
+          // Each year has its own balance, so the figure names its year.
+          [`${leaveType} left for ${balanceYear || ''}`, balanceAfter == null ? '' : `${balanceAfter} day(s)`],
         ],
         footer: approved ? '' : 'Speak to your approver if you need this reconsidered.',
       }),
