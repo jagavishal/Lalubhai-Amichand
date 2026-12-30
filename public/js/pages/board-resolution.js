@@ -435,8 +435,32 @@ window.Pages['board-resolution'] = (() => {
       <div style="font-size:11.5px;color:#94a3b8;margin-top:6px;">A request completed here goes on the register by itself (next number, signed copy + last draft). Made outside the ERP? Add it, or upload a whole folder of files at once.</div>`;
   }
 
+  /* The pending request a BR is for (30 Dec 2026) — same word match as the server's. */
+  const TITLE_STOP = new Set(['br', 'board', 'resolution', 'resolutions', 'in', 'of', 'to', 'the', 'for', 'and', 'a', 'an', 'on', 'with', 'by', 'favour', 'favor', 'no', 'ctc', 'copy']);
+  const titleWords = (t) => [...new Set(String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w && !TITLE_STOP.has(w)))];
+  function bestTitleMatch(title, list) {
+    const a = titleWords(title);
+    let best = null, bestScore = 0;
+    for (const r of list) {
+      const b = titleWords(r.title);
+      if (!a.length || !b.length) continue;
+      const common = a.filter((w) => b.includes(w)).length;
+      const score = common / Math.min(a.length, b.length);
+      if (common >= Math.min(3, a.length, b.length) && score >= 0.75 && score > bestScore) { best = r; bestScore = score; }
+    }
+    return best;
+  }
+  const requestNote = (r) => (!r ? '' : r.status === 'Completed' ? ` · ${r.id} marked Completed` : r.draft ? ` · draft added to ${r.id}` : r.skipped ? ` · ${r.id} ${r.skipped}` : ` · linked to ${r.id}`);
+
   function regForm(e) {
     const fy = e?.fy || _rf.fy || D.regLists.currentFy;
+    const open = D.regLists.openRequests || [];
+    const linked = e?.request_id || '';
+    const reqField = linked
+      ? `<div style="grid-column:span 2;font-size:12px;color:#475569;">Request: <b>${esc(linked)}</b> — a new scanned copy here completes it if it is still pending.</div>`
+      : open.length ? `<div style="grid-column:span 2;"><label style="${H.LABEL}">Pending request (if this BR is for one)</label>
+          <select id="rg-req" style="${H.CONTROL}"><option value="">— none —</option>${open.map((r) => `<option value="${esc(r.id)}">${esc(r.id)} · ${esc(r.title)} (${esc(r.status)})</option>`).join('')}</select>
+          <div style="font-size:10.5px;color:#94a3b8;margin-top:3px;">With the scanned copy the request becomes Completed (date of BR, mail to all); a draft alone is added to it as the newest draft.</div></div>` : '';
     H.openModal({
       id: 'br-reg', width: 720, title: e ? `FY ${e.fy} · No. ${e.no}` : 'Add to Register', subtitle: e ? e.title : 'A resolution / CTC made outside the request flow',
       bodyHTML: H.grid(
@@ -450,20 +474,30 @@ window.Pages['board-resolution'] = (() => {
         + fileInput('rg-signed', e && docOf(e, 'signed') ? 'Replace scanned copy' : 'BR scanned copy (signed)', '.pdf,.jpg,.jpeg,.png,application/pdf,image/*', { multiple: false, hint: e && docOf(e, 'signed') ? `Now: ${docOf(e, 'signed').name}` : 'PDF / scan' })
         + fileInput('rg-source', e && docOf(e, 'source') ? 'Replace draft copy' : 'BR draft copy', '.doc,.docx,.pdf,.xls,.xlsx', { multiple: false, hint: e && docOf(e, 'source') ? `Now: ${docOf(e, 'source').name}` : 'Word usually' })
         + H.textarea('rg-notes', 'Notes', e?.notes || '', { rows: 2 })
+        + reqField
         + (e ? `<div style="grid-column:span 2;font-size:11.5px;color:#94a3b8;">Added by ${esc(e.created_by)} on ${H.fmtDate(e.created_at)}${e.docs.some((d) => d.kind.startsWith('old-')) ? ` · older files: ${e.docs.filter((d) => d.kind.startsWith('old-')).map((d) => `<a class="br-doc" href="${regHref(e, d.n)}" target="_blank" rel="noopener">${esc(d.name)}</a>`).join(', ')}` : ''}</div>` : ''),
       ),
       confirmText: e ? 'Save' : 'Add',
+      onOpen: () => {
+        const sel = document.getElementById('rg-req'), t = document.getElementById('rg-title');
+        if (!sel || !t) return;
+        const guess = () => { if (sel.dataset.touched) return; const m = bestTitleMatch(t.value, open); sel.value = m ? m.id : ''; };
+        sel.addEventListener('change', () => { sel.dataset.touched = '1'; });
+        t.addEventListener('input', guess); guess();
+      },
       onConfirm: async () => {
         const body = { fy: H.val('rg-fyv').trim(), no: H.val('rg-no').trim(), title: H.val('rg-title').trim(), kind: H.val('rg-kind'),
           passed_on: H.val('rg-date'), status: H.val('rg-st'), notes: H.val('rg-notes').trim() };
+        const reqSel = document.getElementById('rg-req');
+        if (reqSel && reqSel.value) body.request_id = reqSel.value;
         if (!body.title) throw new Error('Write the subject');
         body.signed = await readFiles(document.getElementById('rg-signed'), 'Signed copy', 1);
         body.source = await readFiles(document.getElementById('rg-source'), 'Source file', 1);
         let r;
-        if (e) { await H.patch(`/api/board-resolution/register/${e.id}`, body); r = { fy: body.fy || e.fy, no: body.no || e.no }; }
+        if (e) { const p = await H.patch(`/api/board-resolution/register/${e.id}`, body); r = { fy: body.fy || e.fy, no: body.no || e.no, request: p.request }; }
         else r = await H.post('/api/board-resolution/register', body);
         H.closeModal('br-reg');
-        H.toast(`Saved — FY ${r.fy} · No. ${r.no}`);
+        H.toast(`Saved — FY ${r.fy} · No. ${r.no}${requestNote(r.request)}`);
         _rf.fy = r.fy;
         await refresh();
       },
@@ -538,9 +572,10 @@ window.Pages['board-resolution'] = (() => {
               kind: row.querySelector('.rb-kind').value, passed_on: row.querySelector('.rb-date').value,
               signed: await wrap(it.signed), source: await wrap(it.source), bulk: true,
             });
-            out.innerHTML = r.merged
+            out.innerHTML = (r.merged
               ? `<span style="color:#16a34a;font-weight:700;">✓ added to No. ${esc(r.no)}</span><div style="font-size:10.5px;color:#64748b;">${esc(r.merged.join(' + '))}</div>`
-              : `<span style="color:#16a34a;font-weight:700;">✓ ${esc(r.no)}</span>`;
+              : `<span style="color:#16a34a;font-weight:700;">✓ ${esc(r.no)}</span>`)
+              + (r.request ? `<div style="font-size:10.5px;color:#0150AA;">${esc(requestNote(r.request).replace(/^ · /, ''))}</div>` : '');
             out.dataset.done = '1'; okN++;
           } catch (err) { out.innerHTML = `<span style="color:#dc2626;">${esc(err.message)}</span>`; bad++; }
         }

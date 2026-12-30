@@ -137,6 +137,23 @@ const fyOf = (iso) => {
   return `${a}-${String((a + 1) % 100).padStart(2, '0')}`;
 };
 const FY_RE = /^\d{4}-\d{2}$/;
+/* Which pending request a register entry is for (30 Dec 2026): the subjects are typed twice
+   (request title, file name), so compare their words, leaving out the words every BR has. */
+const TITLE_STOP = new Set(['br', 'board', 'resolution', 'resolutions', 'in', 'of', 'to', 'the', 'for', 'and', 'a', 'an', 'on', 'with', 'by', 'favour', 'favor', 'no', 'ctc', 'copy']);
+const titleWords = (t) => [...new Set(String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w && !TITLE_STOP.has(w)))];
+function bestTitleMatch(title, list) {
+  const a = titleWords(title);
+  if (!a.length) return null;
+  let best = null, bestScore = 0;
+  for (const r of list) {
+    const b = titleWords(r.title);
+    if (!b.length) continue;
+    const common = a.filter((w) => b.includes(w)).length;
+    const score = common / Math.min(a.length, b.length);
+    if (common >= Math.min(3, a.length, b.length) && score >= 0.75 && score > bestScore) { best = r; bestScore = score; }
+  }
+  return best;
+}
 // "2.10" sorts after "2.9": each part as a number.
 const noKey = (no) => String(no || '').split(/[.\-/]/).map((x) => String(parseInt(x, 10) || 0).padStart(5, '0')).join('.');
 const DEFAULT_DIRECTORS = ['Saloni Anchan'];
@@ -383,6 +400,7 @@ function mountBoardResolution(app, ctx) {
     return { s, row };
   }
   const fresh = async (id) => (await loadReq(id)).s;
+  const openRequests = async () => (await q('SELECT id, title, status FROM br_requests ORDER BY created_at DESC')).filter((r) => OPEN.includes(r.status)).map((r) => ({ id: r.id, title: r.title, status: r.status }));
 
   async function addDocs(id, row, stored) {
     const list = [...parseJson(row.documents, []), ...stored];
@@ -620,7 +638,7 @@ function mountBoardResolution(app, ctx) {
     }
     if (me.register) {
       out.register = (await q('SELECT * FROM br_register')).map(regOut).sort((a, b) => b.fy.localeCompare(a.fy) || noKey(a.no).localeCompare(noKey(b.no)));
-      out.regLists = { KINDS: REG_KINDS, STATUS: REG_STATUS, currentFy: fyOf(new Date().toISOString().slice(0, 10)) };
+      out.regLists = { KINDS: REG_KINDS, STATUS: REG_STATUS, currentFy: fyOf(new Date().toISOString().slice(0, 10)), openRequests: await openRequests() };
     }
     return out;
   }));
@@ -1003,14 +1021,18 @@ function mountBoardResolution(app, ctx) {
         const old = have.map((d) => (add.some((x) => x.kind === d.kind) && !d.kind.startsWith('old-') ? { ...d, kind: 'old-' + d.kind } : d));
         await q('UPDATE br_register SET documents = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify([...old, ...add]), ex.id]);
         if (!ex.passed_on && f.passed_on) await q('UPDATE br_register SET passed_on = $1 WHERE id = $2', [f.passed_on, ex.id]);
-        return { id: Number(ex.id), fy, no: ex.reg_no, merged: add.map((x) => (x.kind === 'source' ? 'draft copy' : 'scanned copy')) };
+        const link = ex.request_id || str(b.request_id, 16) || bestTitleMatch(ex.title, await openRequests())?.id || null;
+        const request = link ? await syncRequest(ex.id, link, req.br.by) : null;
+        return { id: Number(ex.id), fy, no: ex.reg_no, merged: add.map((x) => (x.kind === 'source' ? 'draft copy' : 'scanned copy')), request };
       }
     }
     const no = f.no || await nextNo(fy);
+    // The pending request it is for: picked on the form, or (bulk) found by its subject.
+    const reqLink = str(b.request_id, 16) || (b.bulk ? bestTitleMatch(f.title, await openRequests())?.id : '') || '';
     let id;
     try {
       const r = await pool.query(`INSERT INTO br_register (fy, reg_no, title, kind, passed_on, status, request_id, notes, documents, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]',$9)`, [fy, no, f.title, f.kind, f.passed_on, f.status, str(b.request_id, 16) || null, f.notes, req.br.by]);
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]',$9)`, [fy, no, f.title, f.kind, f.passed_on, f.status, null, f.notes, req.br.by]);
       id = r.insertId ?? r.rows?.[0]?.id;
       if (!id) id = (await q('SELECT id FROM br_register WHERE fy = $1 AND reg_no = $2', [fy, no]))[0]?.id;
     } catch (e) {
@@ -1019,7 +1041,8 @@ function mountBoardResolution(app, ctx) {
     }
     const stored = [...await writeFiles(regDir(id), signed, { kind: 'signed', by: req.br.by }), ...await writeFiles(regDir(id), source, { kind: 'source', by: req.br.by })];
     await addRegDocs(id, stored);
-    return { id: Number(id), fy, no };
+    const request = reqLink ? await syncRequest(id, reqLink, req.br.by) : null;
+    return { id: Number(id), fy, no, request };
   }));
 
   app.patch('/api/board-resolution/register/:id', requireAuth, route(null, async (req) => {
@@ -1043,7 +1066,10 @@ function mountBoardResolution(app, ctx) {
       const old = parseJson(row.documents, []).map((d) => (stored.some((x) => x.kind === d.kind) && !d.kind.startsWith('old-') ? { ...d, kind: 'old-' + d.kind } : d));
       await q('UPDATE br_register SET documents = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify([...old, ...stored]), e.id]);
     }
-    return { ok: true };
+    const link = str(b.request_id, 16);
+    let request = null;
+    if ((link && link !== e.request_id) || (stored.length && e.request_id)) request = await syncRequest(e.id, link || e.request_id, req.br.by);
+    return { ok: true, request };
   }));
 
   app.get('/api/board-resolution/register/:id/documents/:n', requireAuth, route(null, async (req, res) => {
@@ -1101,6 +1127,53 @@ function mountBoardResolution(app, ctx) {
     await logStep(s.id, 'Added to Register', `FY ${fy} · No. ${no}`, { id: null, name: 'System' });
     return { id: Number(regId), fy, no };
   }
+  /* A BR put on the register while its request is still pending (30 Dec 2026: "register mein
+     upload ho aur Resolution mein pending ho to register se utha le"): the request takes the
+     register's files — a scanned copy completes it (date of BR, completion mail), a draft alone
+     is added as its newest draft. The entry is linked to the request either way. */
+  async function syncRequest(regId, reqId, by) {
+    const row = (await q('SELECT * FROM br_requests WHERE id = $1', [reqId]))[0];
+    if (!row) return null;
+    const s = reqOut(row);
+    const reg = (await q('SELECT * FROM br_register WHERE id = $1', [regId]))[0];
+    if (!reg) return null;
+    const other = (await q('SELECT id FROM br_register WHERE request_id = $1 AND id <> $2', [s.id, regId]))[0];
+    if (other) return { id: s.id, skipped: 'already on another register entry' };
+    await q('UPDATE br_register SET request_id = $1 WHERE id = $2', [s.id, regId]);
+    if (!OPEN.includes(s.status)) return { id: s.id, status: s.status, linked: true };
+    const docs = parseJson(reg.documents, []);
+    const signed = [...docs].reverse().find((d) => d.kind === 'signed');
+    const source = [...docs].reverse().find((d) => d.kind === 'source');
+    const dir = path.join(UPLOAD_ROOT, s.id);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const copy = async (d, kind, extra = {}) => {
+      if (!d || !d.file) return null;
+      const src = path.join(UPLOAD_ROOT, regDir(regId), path.basename(d.file));
+      if (!fs.existsSync(src)) return null;
+      const file = `reg-${path.basename(d.file)}`;
+      await fs.promises.copyFile(src, path.join(dir, file));
+      return { name: d.name, file, size: d.size, type: d.type, kind, by, at: new Date().toISOString(), ...extra };
+    };
+    const where = `Register FY ${reg.fy} · No. ${reg.reg_no}`;
+    const newDraft = source && !s.docs.some((d) => d.name === source.name && d.kind === 'draft');
+    const draftDoc = newDraft ? await copy(source, 'draft', { v: s.version + 1 }) : null;
+    const signedDoc = signed ? await copy(signed, 'signed') : null;
+    const stored = [draftDoc, signedDoc].filter(Boolean);
+    if (!stored.length) return { id: s.id, status: s.status, linked: true };
+    const ns = await addDocs(s.id, row, stored);
+    if (draftDoc) await q('UPDATE br_requests SET version = $1, updated_at = NOW() WHERE id = $2', [s.version + 1, s.id]);
+    if (signedDoc) {
+      const passed = dstr(reg.passed_on) || s.meeting_date || new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+      await q(`UPDATE br_requests SET status = $1, passed_date = $2, signed_doc = $3, completed_at = NOW(), updated_at = NOW() WHERE id = $4`,
+        [S.DONE, passed, ns[ns.length - 1], s.id]);
+      await logStep(s.id, 'Completed from Register', where, { id: null, name: by || 'Register' }, ns);
+      notify(s.id, 'completed');
+      return { id: s.id, status: S.DONE };
+    }
+    await logStep(s.id, 'Draft from Register', where, { id: null, name: by || 'Register' }, ns);
+    return { id: s.id, status: s.status, draft: true };
+  }
+
   // A request completed before the register existed: add it by hand.
   app.post('/api/board-resolution/requests/:id/register', requireAuth, route(null, async (req) => {
     needReg(req.br);
