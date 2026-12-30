@@ -278,10 +278,10 @@ window.Pages['hr-leave'] = (() => {
     const from = String(l.from_date || '').slice(0, 10), to = String(l.to_date || '').slice(0, 10);
     return H.fmtDate(from) + (to && to !== from ? ` – ${H.fmtDate(to)}` : '');
   }
-  function daysText(l) {
-    if (l.half_day && l.half_day !== 'full') return `Half day (${l.half_day} half)`;
-    const n = H.num(l.total_days);
-    return `${n} ${n === 1 ? 'day' : 'days'}`;
+  function daysCell(l) {
+    const n = H.num(l.total_days), half = l.half_day && l.half_day !== 'full';
+    return `<div style="font-weight:700;color:#0f172a;white-space:nowrap;">${n} ${n <= 1 ? 'day' : 'days'}</div>
+      ${half ? `<div style="font-size:10.5px;color:#b45309;white-space:nowrap;">${H.esc(l.half_day)} half</div>` : ''}`;
   }
 
   // One click per status, each with its count — in place of a dropdown and
@@ -320,7 +320,8 @@ window.Pages['hr-leave'] = (() => {
         `<div style="font-weight:600;color:#0f172a;">${H.esc(l.employee_name || l.user_name || '—')}</div>
          <div style="font-size:10.5px;color:#94a3b8;">${H.esc(l.employee_id || '—')}${l.department ? ' · ' + H.esc(l.department) : ''}</div>`,
         `<div style="font-weight:600;color:#0f172a;">${periodText(l)}</div>
-         <div style="font-size:11.5px;color:#64748b;">${H.esc(daysText(l))} · ${H.esc([l.leave_type, typeName(l.leave_type)].filter(Boolean).join(' — ') || 'Leave')}</div>`,
+         <div style="font-size:11.5px;color:#64748b;">${H.esc([l.leave_type, typeName(l.leave_type)].filter(Boolean).join(' — ') || 'Leave')}</div>`,
+        daysCell(l),
         `<div style="max-width:320px;">${H.esc(l.reason || '—')}</div>`,
         H.statusPill(l.status),
         balanceLeft(l),
@@ -332,10 +333,10 @@ window.Pages['hr-leave'] = (() => {
     // and has nothing to approve — so it drops the first and last columns.
     // m: how each column reads as a card on a phone (see H.table).
     const cols = [{ label: 'Employee', m: 'title' }, { label: 'Leave', m: admin ? undefined : 'title' },
-      'Reason', 'Status', 'Balance Left'];
+      'Days', 'Reason', 'Status', 'Balance Left'];
     if (admin) cols.push({ label: 'Action', nowrap: true, m: 'actions' });
     const shownCols = admin ? cols : cols.slice(1);
-    const shownRows = rows.map((r) => (admin ? r : r.slice(1, 5)));
+    const shownRows = rows.map((r) => (admin ? r : r.slice(1, 6)));
     const years = leaveYears().map((y) => (y.value === thisLeaveYear() ? { ...y, label: `${y.label} + upcoming` } : y));
     const extra = [_typeFilter !== 'All', _fromFilter, _toFilter].filter(Boolean).length;
 
