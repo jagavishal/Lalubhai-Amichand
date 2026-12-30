@@ -25,7 +25,18 @@ window.Pages['hr-leave'] = (() => {
   // Older rows say "pending" or "Pending Level 1"; all of them are Pending here.
   const statusIs = (l, s) => s === 'All' || (s === 'Pending' ? /pending/i.test(l.status || '')
     : String(l.status || '').toLowerCase() === s.toLowerCase());
+  /* Clicking a balance (a "My Leave Balance" card, a Balance Now figure, or
+     a card on the Profile page) narrows the list to the leaves behind it:
+     one employee, one type, one year. { id, name, code, year, extra } */
+  let _focus = null, _pendingFocus = '';
+  function focusLeaves() {
+    const f = _focus;
+    return [..._leaves, ...f.extra].filter((l) => l.employee_id === f.id && (l.leave_type || 'CL') === f.code
+      && String(l.from_date || '').slice(0, 4) === String(f.year))
+      .sort((a, b) => String(b.from_date).localeCompare(String(a.from_date)));
+  }
   function filteredLeaves(anyStatus) {
+    if (_focus) return focusLeaves().filter((l) => anyStatus || statusIs(l, _statusFilter));
     const q = _searchFilter.trim().toLowerCase();
     // Requests holds active employees only; the Inactive Employees tab holds
     // the rest (login off on the Users page or employee record not Active).
@@ -117,6 +128,7 @@ window.Pages['hr-leave'] = (() => {
 
     document.querySelectorAll('[data-hrl-tab]').forEach((b) => b.addEventListener('click', async () => {
       _tab = b.dataset.hrlTab;
+      if (_focus) { _focus = null; _statusFilter = 'All'; }
       const box = document.getElementById('hrl-body');
       if (box) box.innerHTML = H.spinner();
       try {
@@ -133,6 +145,45 @@ window.Pages['hr-leave'] = (() => {
     if (_tab === 'balances') return balancesView();
     if (_tab === 'holidays') return holidaysView(admin);
     return typesView();
+  }
+
+  async function openFocus(id, name, code, year) {
+    // An approver's list holds only the requests addressed to them, so the
+    // employee's other approved leaves are fetched and added, view-only.
+    let past = [];
+    try { past = await H.api(`/api/hr/leave-balances/history?year=${year}&employeeId=${encodeURIComponent(id)}`) || []; }
+    catch (e) { H.fail(e); return; }
+    const have = new Set(_leaves.map((l) => l.id));
+    _focus = { id, name, code, year,
+      extra: past.filter((l) => !have.has(l.id)).map((l) => ({ ...l, employee_id: id, employee_name: name, status: 'Approved', viewOnly: true })) };
+    _tab = 'requests';
+    _statusFilter = 'Approved';
+    render();
+    // The click may have come from far down the list.
+    document.getElementById('hrl-focus-bar')?.scrollIntoView({ block: 'center' });
+  }
+
+  function focusBar() {
+    const f = _focus;
+    const t = _types.find((x) => x.code === f.code) || {};
+    const own = (_myBalances?.rows || [])[0];
+    const c = (_balByYear[f.year]?.[f.id] || (own?.id === f.id ? own : null))?.cells?.[f.code] || {};
+    const listed = focusLeaves().filter((l) => statusIs(l, 'Approved')).reduce((s, l) => s + H.num(l.total_days), 0);
+    const entitled = H.num(c.opening) + H.num(c.accrued);
+    const undated = Math.round((H.num(c.used) - listed) * 100) / 100;
+    const figures = entitled
+      ? `<b>${entitled}</b> total · <b>${H.num(c.used)}</b> used · <b>${H.num(c.balance)}</b> left`
+      : `<b>${listed}</b> day(s) taken`;
+    return `<div id="hrl-focus-bar" style="background:var(--color-primary-light);border:1px solid #bfdbfe;border-radius:12px;padding:12px 15px;margin-bottom:12px;
+         display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+      <div style="min-width:0;">
+        <div style="font-size:14px;font-weight:700;color:#0f172a;">${H.esc(f.code)}${t.name ? ' — ' + H.esc(t.name) : ''} · ${H.esc(f.name)} · ${H.esc(f.year)}</div>
+        <div style="font-size:12.5px;color:#334155;margin-top:3px;">${figures}</div>
+        ${entitled && undated > 0 ? `<div style="font-size:11.5px;color:#92400e;margin-top:3px;">
+          ${undated} used day(s) were entered as a total (old office leave sheet or HR adjustment), so there are no dates for them.</div>` : ''}
+      </div>
+      <button id="hrl-unfocus" class="btn-secondary btn-sm">Show all leaves</button>
+    </div>`;
   }
 
   /* ── Requests ─────────────────────────────────────────────────────── */
@@ -176,7 +227,10 @@ window.Pages['hr-leave'] = (() => {
           // "balance" would be misleading — it reports what has been taken.
           const unpaid = !H.num(t.paid);
           const tone = unpaid ? '#64748b' : (left > 0 ? '#15803d' : '#b91c1c');
-          return `<div style="background:#fff;border:1px solid #e2e8f0;border-radius:11px;padding:12px 14px;">
+          const on = _focus && _focus.id === row.id && _focus.code === t.code && String(_focus.year) === String(_myBalances.year);
+          return `<button type="button" class="hrl-focus" data-id="${H.esc(row.id)}" data-name="${H.esc(row.name)}" data-code="${H.esc(t.code)}" data-year="${H.esc(_myBalances.year)}"
+            title="See the dates of your ${H.esc(t.code)}"
+            style="display:block;width:100%;text-align:left;font:inherit;cursor:pointer;background:#fff;border:1px solid ${on ? 'var(--color-primary)' : '#e2e8f0'};border-radius:11px;padding:12px 14px;">
             <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
               <span style="font-size:12px;font-weight:700;color:#0f172a;">${H.esc(t.code)}</span>
               <span style="font-size:10px;color:#94a3b8;">${H.esc(t.name)}</span>
@@ -185,7 +239,8 @@ window.Pages['hr-leave'] = (() => {
               ${unpaid ? H.num(c.used) : left}</div>
             <div style="font-size:10.5px;color:#94a3b8;margin-top:1px;">
               ${unpaid ? 'days taken' : `left of ${entitled} · ${H.num(c.used)} used`}</div>
-          </div>`;
+            <div style="font-size:10.5px;color:var(--color-primary);font-weight:600;margin-top:5px;">See dates</div>
+          </button>`;
         }).join('')}
       </div>
     </div>`;
@@ -204,7 +259,8 @@ window.Pages['hr-leave'] = (() => {
     // A type with no quota (EL) has nothing to run down — say what was taken.
     const main = entitled ? `${H.num(c.balance)} ${H.esc(code)} left` : `${H.num(c.used)} ${H.esc(code)} taken`;
     const colour = entitled && H.num(c.balance) <= 0 ? '#b91c1c' : '#0f172a';
-    return `<div style="font-weight:600;color:${colour};white-space:nowrap;">${main}</div>
+    return `<button type="button" class="hrl-focus" data-id="${H.esc(l.employee_id)}" data-name="${H.esc(l.employee_name || l.user_name || '')}" data-code="${H.esc(code)}" data-year="${H.esc(year)}"
+        title="See the dates of this ${H.esc(code)}" style="background:none;border:none;padding:0;cursor:pointer;font:inherit;font-weight:600;color:${colour};white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;">${main}</button>
       <div style="font-size:10.5px;color:#94a3b8;white-space:nowrap;">${entitled ? `of ${entitled} · ` : ''}year ${H.esc(year)}</div>`;
   }
 
@@ -243,7 +299,7 @@ window.Pages['hr-leave'] = (() => {
     const isPending = (l) => (statusIs(l, 'Pending') ? 0 : 1);
     const shown = filteredLeaves().sort((a, b) => isPending(a) - isPending(b));
     const rows = shown.map((l) => {
-      const actions = admin
+      const actions = admin && !l.viewOnly
         ? `<div style="display:flex;gap:5px;white-space:nowrap;">
              ${statusIs(l, 'Pending') ? `<button class="btn-success btn-xs hrl-ok" data-id="${H.esc(l.id)}">Approve</button>
                           <button class="btn-danger btn-xs hrl-no" data-id="${H.esc(l.id)}">Reject</button>`
@@ -278,8 +334,9 @@ window.Pages['hr-leave'] = (() => {
       ${_tab === 'inactive' ? `<div style="font-size:12px;color:#64748b;margin-bottom:11px;">
         Leave of employees who are inactive — login switched off on the Users page, or employee record not Active.
         They are kept here, out of Requests.</div>` : myBalanceStrip()}
+      ${_focus ? focusBar() : ''}
       ${statusChips(matching)}
-      <div class="hrl-filt" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
+      ${_focus ? '' : `<div class="hrl-filt" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 15px;margin-bottom:14px;
            display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:11px;align-items:end;">
         ${admin ? H.field('hrl-f-search', 'Employee', _searchFilter, { placeholder: 'Name or code' }) : ''}
         ${H.select('hrl-f-year', 'Year', _year, years)}
@@ -291,11 +348,11 @@ window.Pages['hr-leave'] = (() => {
           <button id="hrl-more" class="btn-ghost btn-sm" aria-expanded="${_moreFilters}">${_moreFilters ? (extra ? 'Clear extra filters' : 'Fewer filters') : 'More filters'}</button>
           <button id="hrl-export" class="btn-secondary btn-sm">Export CSV</button>
         </div>
-      </div>
+      </div>`}
       ${H.table(shownCols, shownRows,
         { empty: _tab === 'inactive' ? 'No leave of inactive employees for these filters'
             : (admin ? 'No leave requests for these filters' : 'You have not applied for any leave in this period'), cards: true,
-          page: { key: _tab === 'inactive' ? 'hr-leave-inactive' : 'hr-leave-requests', sig: [_searchFilter, _typeFilter, _statusFilter, _year, _fromFilter, _toFilter], onPage: render } })}`;
+          page: { key: _tab === 'inactive' ? 'hr-leave-inactive' : 'hr-leave-requests', sig: [_focus && [_focus.id, _focus.code, _focus.year].join('|'), _searchFilter, _typeFilter, _statusFilter, _year, _fromFilter, _toFilter], onPage: render } })}`;
   }
 
 
@@ -419,6 +476,9 @@ window.Pages['hr-leave'] = (() => {
     on('hrl-apply', 'click', openApply);
     on('hrl-import', 'click', importLeaves);
     document.querySelectorAll('.hrl-status').forEach((b) => b.addEventListener('click', () => { _statusFilter = b.dataset.status; render(); }));
+    document.querySelectorAll('.hrl-focus').forEach((b) => b.addEventListener('click', () =>
+      openFocus(b.dataset.id, b.dataset.name, b.dataset.code, b.dataset.year)));
+    on('hrl-unfocus', 'click', () => { _focus = null; _statusFilter = 'All'; render(); });
     // Folding the extra filters away also clears them — a hidden filter that
     // still narrows the list looks like missing leave.
     on('hrl-more', 'click', () => {
@@ -990,6 +1050,10 @@ window.Pages['hr-leave'] = (() => {
       const el = document.getElementById('main-content');
       if (el) el.innerHTML = H.spinner('Loading leave…');
       _tab = 'requests';
+      if (_focus) { _focus = null; _statusFilter = 'All'; }
+      const want = _pendingFocus;
+      _pendingFocus = '';
+      if (want) _year = new Date().getFullYear();
       _balances = null;
       _holidays = [];
       try {
@@ -1000,9 +1064,21 @@ window.Pages['hr-leave'] = (() => {
         // separate fetch that stays on its own tab, made only when opened.
         await loadMyBalances();
         render();
+        const me = (_myBalances?.rows || [])[0];
+        if (want && me) await openFocus(me.id, me.name, want, _year);
       } catch (e) {
         if (el) el.innerHTML = H.empty('Could not load leave', e.message);
       }
+    },
+
+    // Open this page on the caller's own leaves of one type (Profile's cards).
+    showMine(code) {
+      if (window.Sidebar?.canAccess && !window.Sidebar.canAccess('hr-leave')) {
+        H.toast('You do not have access to Leave Management', 'error');
+        return;
+      }
+      _pendingFocus = code;
+      window.Router.navigate('hr-leave');
     },
 
     /* Open the Apply-for-Leave form from anywhere — the Dashboard puts it on

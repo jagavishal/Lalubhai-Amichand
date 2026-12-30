@@ -257,10 +257,10 @@ window.Pages.profile = {
     // was only ever wrapping the row onto a second line.
     const balanceCards = (hr.balances || []).map((b) => {
       const tone = !b.paid ? 'text-slate-500' : (b.balance > 0 ? 'text-green-700' : 'text-red-700');
-      return `<div class="rounded-lg border border-slate-200 px-1 py-2.5 text-center" title="${esc(b.name)} — ${b.used} used of ${b.entitled}">
+      return `<button type="button" data-profile-leave="${esc(b.code)}" class="rounded-lg border border-slate-200 px-1 py-2.5 text-center" style="background:none;cursor:pointer;font-family:inherit;" title="${esc(b.name)} — ${b.used} used of ${b.entitled}. Click to see the dates">
         <div class="text-xl font-bold ${tone} leading-none">${b.paid ? b.balance : b.used}</div>
         <div class="text-[10.5px] uppercase tracking-wide text-slate-500 font-semibold mt-1">${esc(b.code)}</div>
-      </div>`;
+      </button>`;
     }).join('');
 
     // Only the recent months. A year of rows would make this card taller than
@@ -419,7 +419,14 @@ window.Pages.profile = {
       this._applyLayout();
       box.querySelectorAll('[data-profile-go]').forEach((b) =>
         b.addEventListener('click', () => window.Router.navigate(b.dataset.profileGo)));
+      this._bindLeaveCards(box);
     }
+  },
+
+  // A balance card opens Leave Management on the user's own leaves of that type.
+  _bindLeaveCards(root) {
+    root.querySelectorAll('[data-profile-leave]').forEach((b) =>
+      b.addEventListener('click', () => window.Pages['hr-leave'].showMine(b.dataset.profileLeave)));
   },
 
   /* ── field HTML helper ─────────────────────────────────── */
@@ -479,6 +486,7 @@ window.Pages.profile = {
        the photo) rather than going dead the first time somebody saves. */
     root.querySelectorAll('[data-profile-go]').forEach((b) =>
       b.addEventListener('click', () => window.Router.navigate(b.dataset.profileGo)));
+    this._bindLeaveCards(root);
 
     /* photo buttons */
     const fileInput = document.getElementById('profile-file-input');
