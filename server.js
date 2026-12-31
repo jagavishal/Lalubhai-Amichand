@@ -2622,6 +2622,20 @@ function requireFeature(page, feat) {
   };
 }
 
+// "No Physical Stock update" in Users → Access: a tick that takes the action
+// AWAY, unlike every other feature. An allow-tick would have switched it off
+// for everyone who already has saved permissions. Mirrors ims.js.
+const IMS_NO_PHYS = 'no_physical_stock';
+async function requirePhysicalStock(req, res, next) {
+  const user = req.session?.user;
+  if (isAdminUser(user)) return next();
+  const feats = (await getUserPermissions(user?.id))?.features || {};
+  if (['ims-stores', 'ims-alu', 'ims-accessories'].some((p) => (feats[p] || []).includes(IMS_NO_PHYS))) {
+    return res.status(403).json({ error: 'You do not have access to update Physical Stock' });
+  }
+  next();
+}
+
 function requireAdminOrPage(page) {
   // One page key, or several (any of them opens it).
   const pages = [].concat(page);
@@ -5540,6 +5554,29 @@ async function grantShivalCeoDashboardOnce() {
     await pool.query(`INSERT INTO app_config ("key","value") VALUES ($1,$2) ON CONFLICT ("key") DO UPDATE SET "value"=$3`, [SHIVAL_CEO_FLAG, v, v]);
     console.log('[shival-ceo]', log);
   } catch (e) { console.error('[shival-ceo]', e.message); }
+}
+
+/* One-off (31 Dec 2026): Devendra, Nilesh and Ashish lose Physical Stock
+   update. All three are the one store login (its name changed as people did),
+   so it is matched by email. Runs once; the tick can be changed any time in
+   Users → Access. */
+const STORE_NO_PHYS_FLAG = 'once_store_login_no_physical_stock';
+async function blockStorePhysicalStockOnce() {
+  if (!USE_DB) return;
+  try {
+    await ensureSchema();
+    if ((await q(`SELECT "value" FROM app_config WHERE "key" = $1`, [STORE_NO_PHYS_FLAG])).length) return;
+    const hits = await q(`SELECT id, name, permissions FROM users WHERE LOWER(email) = $1`, ['store@laltd.in']);
+    for (const u of hits) {
+      const perms = parsePermissions(u.permissions);
+      if (!perms || !perms.features) { console.error('[store-no-phys] no saved permissions for', u.id, '— left untouched'); return; }
+      perms.features['ims-stores'] = [...new Set([...(perms.features['ims-stores'] || []), IMS_NO_PHYS])];
+      await pool.query('UPDATE users SET permissions = $1 WHERE id = $2', [JSON.stringify(perms), u.id]);
+    }
+    const v = JSON.stringify({ at: new Date().toISOString(), users: hits.map((u) => u.id) });
+    await pool.query(`INSERT INTO app_config ("key","value") VALUES ($1,$2) ON CONFLICT ("key") DO UPDATE SET "value"=$3`, [STORE_NO_PHYS_FLAG, v, v]);
+    console.log('[store-no-phys]', v);
+  } catch (e) { console.error('[store-no-phys]', e.message); }
 }
 
 async function grantArchanaManagementLeaveOnce() {
@@ -9763,6 +9800,14 @@ app.post('/api/po-creation', requireAuth, sheetSerialised('po', async (req, res)
       console.log('[po-creation] duplicate submit absorbed — returning', prevResult.poNumber);
       return res.json(prevResult);
     }
+    // One PR, one PO (31 Dec 2026). Creates run one at a time (sheetSerialised),
+    // so two people raising the same PR together cannot both get past this.
+    if (!cfg.standalone) {
+      const taken = await _livePoByPr();
+      for (const k of _prNosFromCell(prNo)) {
+        if (taken.has(k)) return res.status(409).json({ error: `${k} already has a PO (${taken.get(k)}) — only one PO can be made from a PR. To make it again, cancel ${taken.get(k)} first.` });
+      }
+    }
 
     const auth = getGoogleAuth();
     if (!auth) return res.status(500).json({ error: 'Google Sheets is not configured on this server' });
@@ -9899,6 +9944,25 @@ async function _grnExistsForPo(poNo) {
   }
 }
 
+// PR No -> the PO already made from it. A Cancelled or Rejected PO does not
+// count, so its PR can be used again. Any read failure other than "no log tab
+// yet" is thrown: a PO must not slip through because the log was unreadable.
+async function _livePoByPr() {
+  const { google } = require('googleapis');
+  const sheets = google.sheets({ version: 'v4', auth: getGoogleAuth() });
+  const out = new Map();
+  try {
+    const r = await sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'${PO_CREATION_LOG_TAB}'!A2:L`, valueRenderOption: 'FORMATTED_VALUE' });
+    for (const row of (r.data.values || [])) {
+      if (!row[0] || ['Cancelled', 'Rejected'].includes(row[11] || 'Active')) continue;
+      for (const k of _prNosFromCell(row[9])) if (!out.has(k)) out.set(k, String(row[0]).trim());
+    }
+  } catch (e) {
+    if (!/unable to parse range/i.test(e.message || '')) throw e;
+  }
+  return out;
+}
+
 // Same idea one level up: whether any non-cancelled PO has already been
 // raised against this PR.
 async function _poExistsForPr(prNo) {
@@ -9996,20 +10060,9 @@ app.delete('/api/po-creation', requireAuth, requireSuperAdmin, async (req, res) 
 
 // GET /api/po-creation/pending-prs — PRs (from the separate "PR July 2026"
 // sheet's own ERP PR Log) that haven't been used on any PO yet, for the P.R.
-// NO field's suggestion dropdown. "Pending" = its PR No doesn't appear in the
-// PR No column POs have already logged against, and it isn't Cancelled.
-// Which PR item field(s) hold the required quantity, and the name that same
-// value takes once PR_ITEM_MAPPERS (po-creation.js) carries it onto a PO
-// item — mirrored here so the required-vs-ordered comparison below reads
-// the right field either side. PACKING_BOX items carry two independent
-// quantities (box/plate) that each have to be satisfied on their own.
-const PR_QTY_FIELDS_BY_TAB = {
-  'Purchase Requisition': [['qtyRequired', 'qty']],
-  'purchase_requisition(ALU)': [['qtyRequired', 'qty']],
-  'PURCHASE REQUISITION(PACKING_STICKER)': [['stickerQty', 'stickerQty']],
-  'PURCHASE REQUISITION(PACKING_BOX)': [['boxQty', 'boxQty'], ['plateQty', 'plateQty']],
-};
-
+// NO field's suggestion dropdown. One PR makes one PO (31 Dec 2026), so a PR
+// leaves this list as soon as it has a PO that is not Cancelled or Rejected —
+// see _livePoByPr, the same check the create route enforces.
 app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
   try {
     const auth = getGoogleAuth();
@@ -10025,70 +10078,7 @@ app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
       if (!/unable to parse range/i.test(e.message || '')) throw e;
     }
 
-    // A PR's items don't always become one PO — they can be split across
-    // more than one vendor's PO, each covering only part of what was
-    // requisitioned ("PO me PR no. dalte hi pure PR ke items aate hai...
-    // ek hi sath koi b party ka maal nahi aata"). The old rule dropped a PR
-    // off this picker the instant it had ANY PO against it at all, ordered
-    // in full or not — and a CANCELLED PO still counted as "used", so a PR
-    // whose only PO got cancelled could never be picked again (PR233's
-    // PO342 was cancelled and the store team had to raise a whole new
-    // PR236 with the same items just to get a working PO out of it).
-    // Instead, sum ordered qty per item across every non-cancelled/rejected
-    // PO raised against a PR, and only drop it once every item has met or
-    // exceeded its own required quantity.
-    let orderedByPr = new Map(); // normalized PR No -> Map(item code lower -> { qty, stickerQty, boxQty, plateQty })
-    try {
-      const poRes = await sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'${PO_CREATION_LOG_TAB}'!A2:L`, valueRenderOption: 'FORMATTED_VALUE' });
-      for (const r of (poRes.data.values || [])) {
-        const prNos = _prNosFromCell(r[9]);
-        if (!prNos.length || ['Cancelled', 'Rejected'].includes(r[11] || 'Active')) continue;
-        let items = [];
-        try { items = JSON.parse(r[10] || 'null')?.items || []; } catch { items = []; }
-        // A multi-PR PO's full item list counts toward EVERY PR it was raised
-        // against — isFullyOrdered below only ever checks a PR's own items,
-        // so an item that belongs to a different contributing PR is just
-        // extra/unused data in that PR's map entry, never a false match.
-        for (const prNo of prNos) {
-          const perItem = orderedByPr.get(prNo) || new Map();
-          for (const it of items) {
-            const code = String(it?.itemCode || '').trim().toLowerCase();
-            if (!code) continue;
-            const acc = perItem.get(code) || {};
-            for (const field of ['qty', 'stickerQty', 'boxQty', 'plateQty']) {
-              if (it[field] === undefined || it[field] === '') continue;
-              const v = parseFloat(String(it[field]).replace(/,/g, '')) || 0;
-              acc[field] = (acc[field] || 0) + v;
-            }
-            perItem.set(code, acc);
-          }
-          orderedByPr.set(prNo, perItem);
-        }
-      }
-    } catch (e) {
-      if (!/unable to parse range/i.test(e.message || '')) throw e;
-    }
-    // No qty-field mapping known for this PR's own format, or no item
-    // snapshot to compare against — never hide a PR on a comparison that
-    // can't actually be made; a fully-ordered PR lingering a little too
-    // long is far better than one going quietly unreachable.
-    const isFullyOrdered = (prNo, prTabName, items) => {
-      const fields = PR_QTY_FIELDS_BY_TAB[prTabName];
-      if (!fields || !items.length) return false;
-      const ordered = orderedByPr.get(_normalizePrNo(prNo));
-      if (!ordered) return false;
-      return items.every((it) => {
-        const code = String(it?.itemCode || '').trim().toLowerCase();
-        if (!code) return true;
-        const acc = ordered.get(code) || {};
-        return fields.every(([prField, poField]) => {
-          const required = parseFloat(String(it[prField] ?? '0').replace(/,/g, '')) || 0;
-          if (!required) return true;
-          return (acc[poField] || 0) >= required;
-        });
-      });
-    };
-
+    const livePoByPr = await _livePoByPr();
     const pending = prRows
       .filter(r => r[0] && (r[11] || 'Active') !== 'Cancelled')
       .map(r => {
@@ -10096,13 +10086,9 @@ app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
         try { const f = JSON.parse(r[10] || 'null') || {}; items = f.items || []; orderNo = String(f.orderNo || '').trim(); } catch { items = []; }
         const prNo = _normalizePrNo(r[0]);
         const prTabName = r[1] || '';
-        // Surfaced so the picker can tell staff this PR already has an
-        // earlier PO against it, rather than looking untouched.
-        const partiallyOrdered = orderedByPr.has(prNo);
-        return { prNo, prTabName, date: _sheetDateToIso(r[2]), party: r[3] || '', requestedBy: r[4] || '', department: r[5] || '', orderNo, items, partiallyOrdered, _fullyOrdered: isFullyOrdered(prNo, prTabName, items) };
+        return { prNo, prTabName, date: _sheetDateToIso(r[2]), party: r[3] || '', requestedBy: r[4] || '', department: r[5] || '', orderNo, items };
       })
-      .filter((pr) => !pr._fullyOrdered)
-      .map(({ _fullyOrdered, ...pr }) => pr)
+      .filter((pr) => !livePoByPr.has(pr.prNo))
       .reverse();
     return res.json(pending.slice(0, 200));
   } catch (e) { return res.status(500).json({ error: e.message }); }
@@ -16545,6 +16531,12 @@ app.patch('/api/ims/items/:code', requireAuth, async (req, res) => {
 // `direction`, so both route pairs below just call these.
 async function _imsCreateTxn(direction, body, user) {
   let itemCode = String(body.itemCode || '').trim();
+  // A bare "20" in the Stores book means "SKU 20": typed that way it used to
+  // create a second item called "20" and the real one's stock never moved.
+  if (/^\d+$/.test(itemCode) && (!body.category || body.category === 'Stores')) {
+    const sku = 'SKU ' + Number(itemCode);
+    if ((await q('SELECT item_code FROM ims_items WHERE item_code=$1', [sku])).length) itemCode = sku;
+  }
   // "sku-87" / "SKU87" typed by hand is the catalog's "SKU 87", not a new item
   // (see _imsCodeKey) — post against the existing code instead of minting a
   // duplicate stub below.
@@ -17084,7 +17076,7 @@ app.get('/api/ims/physical-stock/list', requireAuth, async (req, res) => {
   } catch (err) { return res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/ims/physical-stock', requireAuth, async (req, res) => {
+app.post('/api/ims/physical-stock', requireAuth, requirePhysicalStock, async (req, res) => {
   try {
     await ensureSchema();
     const user = req.session?.user?.name || req.session?.user?.email || '';
@@ -17093,7 +17085,7 @@ app.post('/api/ims/physical-stock', requireAuth, async (req, res) => {
   } catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
 });
 
-app.put('/api/ims/physical-stock/cancel', requireAuth, async (req, res) => {
+app.put('/api/ims/physical-stock/cancel', requireAuth, requirePhysicalStock, async (req, res) => {
   try {
     await ensureSchema();
     const id = req.query.id;
@@ -17967,6 +17959,7 @@ app.listen(process.env.PORT || 3000, async () => {
   // a holiday / week-off / Mumbai 2nd-4th Saturday too.
   if (USE_DB) setInterval(() => { shiftNonWorkingTasks().then((r) => { if (r.checklistShifted || r.checklistRemoved || r.delegationsShifted) console.log('[shift-nonworking]', JSON.stringify(r)); }).catch((e) => console.error('[shift-nonworking]', e.message)); }, 6 * 3600 * 1000);
   grantArchanaManagementLeaveOnce().catch((e) => console.error('[archana-mgmt-leave]', e.message));
+  blockStorePhysicalStockOnce().catch((e) => console.error('[store-no-phys]', e.message));
   grantShivalCeoDashboardOnce().catch((e) => console.error('[shival-ceo]', e.message));
   extendChecklistSeries().catch((e) => console.error('[checklist-extend]', e.message));
 });

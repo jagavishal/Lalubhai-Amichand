@@ -184,6 +184,11 @@ window.Pages.users = (() => {
       { key: 'set_price', label: 'Add/Edit Price' },
       { key: 'add_product', label: 'Create New Product' },
     ],
+    // `deny`: ticking it takes the action away (see requirePhysicalStock in
+    // server.js), so it must never be part of an "everything" default.
+    'ims-stores':      [{ key: 'no_physical_stock', label: 'Block Physical Stock update', deny: true }],
+    'ims-alu':         [{ key: 'no_physical_stock', label: 'Block Physical Stock update', deny: true }],
+    'ims-accessories': [{ key: 'no_physical_stock', label: 'Block Physical Stock update', deny: true }],
     'scheduler': [
       { key: 'management_leave', label: 'Management (not available days)' },
     ],
@@ -407,7 +412,7 @@ window.Pages.users = (() => {
       _permData = {
         pages: [...DEFAULT_KEYS],
         grants: [...((existing && existing.grants) || [])],
-        features: Object.fromEntries(Object.entries(ALL_FEATURES).map(([k, arr]) => [k, arr.map(f => f.key)])),
+        features: Object.fromEntries(Object.entries(ALL_FEATURES).map(([k, arr]) => [k, arr.filter(f => !f.deny).map(f => f.key)])),
       };
     }
     renderPage();

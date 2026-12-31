@@ -359,6 +359,16 @@ window.Pages = window.Pages || {};
       _renderPhysicalTable();
     }
 
+    // Users → Access "Block Physical Stock update" — mirrors requirePhysicalStock
+    // in server.js, which is what actually enforces it.
+    function _canPhysical() {
+      const u = window.currentUser || {};
+      const roles = Array.isArray(u.roles) ? u.roles : String(u.roles || '').split(',').map(x => x.trim());
+      if (roles.includes('Admin') || roles.includes('HOD')) return true;
+      const feats = u.permissions?.features || {};
+      return !['ims-stores', 'ims-alu', 'ims-accessories'].some(p => (feats[p] || []).includes('no_physical_stock'));
+    }
+
     function _renderTable() {
       if (!_isActive()) return;
       const body = document.getElementById('ims-body');
@@ -400,7 +410,7 @@ window.Pages = window.Pages || {};
           + '<td style="padding:8px 10px;font-size:12.5px;">' + esc(r.vendorName) + '</td>'
           + '<td class="m-card-actions" style="padding:8px 10px;font-size:12.5px;white-space:nowrap;">'
             + '<button type="button" class="ims-edit-btn" data-code="' + esc(r.itemCode) + '" style="border:none;background:transparent;color:var(--color-primary);cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 6px;">Edit</button>'
-            + '<button type="button" class="ims-phys-btn" data-code="' + esc(r.itemCode) + '" style="border:none;background:transparent;color:#7c3aed;cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 6px;">Physical Stock</button>'
+            + (_canPhysical() ? '<button type="button" class="ims-phys-btn" data-code="' + esc(r.itemCode) + '" style="border:none;background:transparent;color:#7c3aed;cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 6px;">Physical Stock</button>' : '')
           + '</td>'
         + '</tr>';
       }).join('') + _itemTotalsRowHtml(rows);
@@ -557,7 +567,7 @@ window.Pages = window.Pages || {};
           + '<td class="m-card-actions" style="padding:8px 10px;font-size:12.5px;white-space:nowrap;">'
             + (r.status === 'Cancelled'
               ? '<span style="display:inline-flex;padding:2px 8px;border-radius:10px;background:#f1f5f9;color:#64748b;font-size:11px;font-weight:600;">Cancelled</span>'
-              : '<button type="button" class="ims-phys-cancel-btn" data-id="' + esc(r.id) + '" style="border:none;background:transparent;color:#ef4444;cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 6px;">Cancel</button>')
+              : !_canPhysical() ? '' : '<button type="button" class="ims-phys-cancel-btn" data-id="' + esc(r.id) + '" style="border:none;background:transparent;color:#ef4444;cursor:pointer;font-size:12.5px;font-weight:600;padding:2px 6px;">Cancel</button>')
           + '</td>'
         + '</tr>';
       }).join('');
