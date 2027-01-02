@@ -393,7 +393,9 @@ window.Pages = window.Pages || {};
       }
       body.innerHTML = rows.map(r => {
         const negative = _num(r.currentStock) < 0;
-        const low = !negative && _num(r.currentStock) <= _num(r.moq);
+        // Stores: low at On Order Qty (MOQ is the vendor's); other books: at MOQ.
+        // Mirrors IMS_LOW_SQL in server.js.
+        const low = !negative && _num(r.currentStock) <= _num((r.category || _book) === 'Stores' ? r.onOrderQty : r.moq);
         const stockColor = _stockLevelColor(r.currentStock, r.maxLevel);
         return '<tr style="border-bottom:1px solid #f1f5f9;' + (negative ? 'background:#fff7ed;' : (low ? 'background:#fef2f2;' : '')) + '">'
           + '<td class="m-card-title" style="padding:8px 10px;font-size:12.5px;font-weight:700;">' + esc(r.itemCode) + '</td>'

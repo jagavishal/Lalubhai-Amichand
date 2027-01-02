@@ -16190,6 +16190,11 @@ function _syncStoresSkusFromSheet() {
   return _imsSkuSyncPromise;
 }
 
+// The level at which an item counts as low. Stores reorders at its On Order Qty;
+// MOQ there is only the vendor's minimum order (Khurshid ji, 2 Jan 2027). The
+// other books keep no On Order Qty, so MOQ is still their level. Mirrors ims.js.
+const IMS_LOW_SQL = "current_stock <= (CASE WHEN category = 'Stores' THEN on_order_qty ELSE moq END)";
+
 // GET /api/ims/items?q=&lowStock=1&category=Stores — item master search; backs
 // both the IMS dashboard table and the Inward/Outward item-code typeahead.
 // category is omitted/'' for "All".
@@ -16220,7 +16225,7 @@ app.get('/api/ims/items', requireAuth, async (req, res) => {
     // Stock at or below the reorder level; an item with no level set counts
     // once its stock is 0 (Sushil ji, 3 Dec 2026: the old "MOQ must be set"
     // rule hid most items). Same rule as the stock summary's `low` count.
-    if (lowStock) clauses.push('current_stock <= moq');
+    if (lowStock) clauses.push(IMS_LOW_SQL);
     if (negativeStock) clauses.push('current_stock < 0');
     if (Number.isFinite(minStock)) { params.push(minStock); clauses.push(`current_stock >= $${params.length}`); }
     if (Number.isFinite(maxStock)) { params.push(maxStock); clauses.push(`current_stock <= $${params.length}`); }
@@ -17867,7 +17872,7 @@ app.get('/api/company-overview', requireAuth, requireCeoDashboard, async (req, r
     // Stock: each IMS book's items and quantity on hand (no rates are kept,
     // so it is a count, not a value).
     try {
-      const rows = await q(`SELECT category, uom, COUNT(*) AS items, SUM(current_stock) AS qty, SUM(CASE WHEN current_stock <= moq THEN 1 ELSE 0 END) AS low
+      const rows = await q(`SELECT category, uom, COUNT(*) AS items, SUM(current_stock) AS qty, SUM(CASE WHEN ${IMS_LOW_SQL} THEN 1 ELSE 0 END) AS low
                               FROM ims_items GROUP BY category, uom`);
       const books = new Map();
       for (const r of rows) {
