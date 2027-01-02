@@ -9802,9 +9802,26 @@ app.post('/api/po-creation', requireAuth, sheetSerialised('po', async (req, res)
     }
     // One PR, one PO (31 Dec 2026). Creates run one at a time (sheetSerialised),
     // so two people raising the same PR together cannot both get past this.
+    // Aluminium is the exception (2 Jan 2027): its PR takes further POs until
+    // its full quantity is ordered — see _aluOpenByPr.
     if (!cfg.standalone) {
-      const taken = await _livePoByPr();
-      for (const k of _prNosFromCell(prNo)) {
+      const poRows = await _livePoLogRows();
+      const taken = await _livePoByPr(poRows);
+      const prKeys = _prNosFromCell(prNo);
+      const aluOpen = prKeys.some((k) => taken.has(k)) ? _aluOpenByPr(await _prLogRows(), poRows) : new Map();
+      const open = new Map(), done = new Set();
+      for (const k of prKeys) {
+        const o = aluOpen.get(k);
+        if (!o) continue;
+        for (const it of o.items) open.set(_tightCode(it.itemCode), it);
+        for (const c of o.doneCodes) done.add(c);
+      }
+      const again = cleanItems.find((it) => done.has(_tightCode(it.itemCode)) && !open.has(_tightCode(it.itemCode)));
+      if (again) return res.status(409).json({ error: `${again.itemCode} on ${prKeys.join(', ')} is already fully ordered — remove that line, or pick the PR again to load only what is left.` });
+      for (const k of prKeys) {
+        const o = aluOpen.get(k);
+        if (o && o.items.length) continue;
+        if (o && taken.has(k)) return res.status(409).json({ error: `${k} is already fully ordered (${o.poNos.join(', ')}). To order it again, cancel one of those POs first.` });
         if (taken.has(k)) return res.status(409).json({ error: `${k} already has a PO (${taken.get(k)}) — only one PO can be made from a PR. To make it again, cancel ${taken.get(k)} first.` });
       }
     }
@@ -9947,18 +9964,72 @@ async function _grnExistsForPo(poNo) {
 // PR No -> the PO already made from it. A Cancelled or Rejected PO does not
 // count, so its PR can be used again. Any read failure other than "no log tab
 // yet" is thrown: a PO must not slip through because the log was unreadable.
-async function _livePoByPr() {
+async function _livePoByPr(poRows) {
+  const out = new Map();
+  for (const row of (poRows || await _livePoLogRows())) {
+    for (const k of _prNosFromCell(row[9])) if (!out.has(k)) out.set(k, String(row[0]).trim());
+  }
+  return out;
+}
+
+async function _logRowsAtoL(spreadsheetId, tab) {
   const { google } = require('googleapis');
   const sheets = google.sheets({ version: 'v4', auth: getGoogleAuth() });
-  const out = new Map();
   try {
-    const r = await sheets.spreadsheets.values.get({ spreadsheetId: PO_CREATION_SHEET_ID, range: `'${PO_CREATION_LOG_TAB}'!A2:L`, valueRenderOption: 'FORMATTED_VALUE' });
-    for (const row of (r.data.values || [])) {
-      if (!row[0] || ['Cancelled', 'Rejected'].includes(row[11] || 'Active')) continue;
-      for (const k of _prNosFromCell(row[9])) if (!out.has(k)) out.set(k, String(row[0]).trim());
-    }
+    const r = await sheets.spreadsheets.values.get({ spreadsheetId, range: `'${tab}'!A2:L`, valueRenderOption: 'FORMATTED_VALUE' });
+    return (r.data.values || []).filter((row) => row[0]);
   } catch (e) {
-    if (!/unable to parse range/i.test(e.message || '')) throw e;
+    if (/unable to parse range/i.test(e.message || '')) return [];
+    throw e;
+  }
+}
+const _prLogRows = () => _logRowsAtoL(PR_CREATION_SHEET_ID, PR_CREATION_LOG_TAB);
+async function _livePoLogRows() {
+  return (await _logRowsAtoL(PO_CREATION_SHEET_ID, PO_CREATION_LOG_TAB))
+    .filter((row) => !['Cancelled', 'Rejected'].includes(row[11] || 'Active'));
+}
+
+// Aluminium PRs only ("Aluminium mai ek PR se multiple PO bhi bana sake",
+// 2 Jan 2027): PR No -> { items: the PR's lines still to be ordered, with
+// qtyRequired = what is left; doneCodes: codes fully ordered; poNos }.
+// A PO raised against several PRs fills them in the order they are listed, so
+// an item two of them share is not counted twice.
+const ALU_PR_TAB = 'purchase_requisition(ALU)';
+const _tightCode = (x) => String(x || '').toLowerCase().replace(/\s+/g, '');
+function _aluOpenByPr(prRows, poRows) {
+  const qtyOf = (v) => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
+  const itemsOf = (row) => { try { return JSON.parse(row[10] || 'null')?.items || []; } catch { return []; } };
+  const prs = new Map();
+  for (const r of prRows) {
+    if (r[1] !== ALU_PR_TAB) continue;
+    const lines = itemsOf(r).filter((it) => it && _tightCode(it.itemCode))
+      .map((it) => ({ it, code: _tightCode(it.itemCode), need: qtyOf(it.qtyRequired), left: qtyOf(it.qtyRequired), ordered: false }));
+    prs.set(_normalizePrNo(r[0]), { lines, poNos: [] });
+  }
+  for (const row of poRows) {
+    const mine = _prNosFromCell(row[9]).map((k) => prs.get(k)).filter(Boolean);
+    if (!mine.length) continue;
+    for (const p of mine) p.poNos.push(String(row[0]).trim());
+    for (const it of itemsOf(row)) {
+      const code = _tightCode(it?.itemCode);
+      let qty = qtyOf(it?.qty);
+      if (!code) continue;
+      for (const l of mine.flatMap((p) => p.lines).filter((x) => x.code === code)) {
+        if (!l.need) { l.ordered = true; continue; }   // a line with no quantity is done once ordered at all
+        const take = Math.min(l.left, qty);
+        l.left = Math.round((l.left - take) * 1000) / 1000;
+        qty -= take;
+      }
+    }
+  }
+  const out = new Map();
+  for (const [k, p] of prs) {
+    const isDone = (l) => (l.need ? l.left <= 0 : l.ordered);
+    out.set(k, {
+      items: p.lines.filter((l) => !isDone(l)).map((l) => (l.left === l.need ? l.it : { ...l.it, qtyRequired: String(l.left) })),
+      doneCodes: p.lines.filter(isDone).map((l) => l.code),
+      poNos: p.poNos,
+    });
   }
   return out;
 }
@@ -10062,7 +10133,8 @@ app.delete('/api/po-creation', requireAuth, requireSuperAdmin, async (req, res) 
 // sheet's own ERP PR Log) that haven't been used on any PO yet, for the P.R.
 // NO field's suggestion dropdown. One PR makes one PO (31 Dec 2026), so a PR
 // leaves this list as soon as it has a PO that is not Cancelled or Rejected —
-// see _livePoByPr, the same check the create route enforces.
+// see _livePoByPr, the same check the create route enforces. An Aluminium PR
+// stays, with only its remaining items / quantity, until it is fully ordered.
 app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
   try {
     const auth = getGoogleAuth();
@@ -10078,7 +10150,9 @@ app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
       if (!/unable to parse range/i.test(e.message || '')) throw e;
     }
 
-    const livePoByPr = await _livePoByPr();
+    const poRows = await _livePoLogRows();
+    const livePoByPr = await _livePoByPr(poRows);
+    const aluOpen = _aluOpenByPr(prRows, poRows);
     const pending = prRows
       .filter(r => r[0] && (r[11] || 'Active') !== 'Cancelled')
       .map(r => {
@@ -10088,7 +10162,8 @@ app.get('/api/po-creation/pending-prs', requireAuth, async (req, res) => {
         const prTabName = r[1] || '';
         return { prNo, prTabName, date: _sheetDateToIso(r[2]), party: r[3] || '', requestedBy: r[4] || '', department: r[5] || '', orderNo, items };
       })
-      .filter((pr) => !livePoByPr.has(pr.prNo))
+      .filter((pr) => !livePoByPr.has(pr.prNo) || !!aluOpen.get(pr.prNo)?.items.length)
+      .map((pr) => (livePoByPr.has(pr.prNo) ? { ...pr, items: aluOpen.get(pr.prNo).items, orderedOn: aluOpen.get(pr.prNo).poNos } : pr))
       .reverse();
     return res.json(pending.slice(0, 200));
   } catch (e) { return res.status(500).json({ error: e.message }); }

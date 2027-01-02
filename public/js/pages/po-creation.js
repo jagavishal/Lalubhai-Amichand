@@ -357,6 +357,8 @@ window.Pages['po-creation'] = (() => {
       if (!matches.length) { dd.style.display = 'none'; return; }
       dd.innerHTML = matches.map(p => '<div class="poc-prno-opt" style="padding:7px 12px;font-size:12.5px;cursor:pointer;" data-pr="' + esc(p.prNo) + '">'
         + '<b>#' + esc(p.prNo) + '</b> — ' + esc(p.party) + (p.department ? ' <span style="color:#94a3b8;">(' + esc(p.department) + ')</span>' : '')
+        // An Aluminium PR can take more than one PO; picking it again loads only what is left.
+        + (p.orderedOn?.length ? ' <span style="color:#b45309;font-weight:600;">· part ordered (' + esc(p.orderedOn.join(', ')) + '), balance left</span>' : '')
         + '</div>').join('');
       const rect = box.getBoundingClientRect();
       dd.style.top = (rect.bottom + 3) + 'px'; dd.style.left = rect.left + 'px'; dd.style.width = Math.max(rect.width, 260) + 'px';
@@ -1307,6 +1309,7 @@ window.Pages['po-creation'] = (() => {
       });
       await _loadMasters();
       _appliedPrs = [];
+      _pendingPrs = []; _pendingPrsAt = 0; // re-read: this PR is used up, or has less left (Aluminium)
       renderPage();
       _showPoCreatedModal(result.poNumber, result.pdfLink);
     } catch (err) {
